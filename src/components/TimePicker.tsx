@@ -20,7 +20,8 @@ function Wheel<T extends number | string>({
   onSelect: (value: T) => void;
   format: (value: T) => string;
 }) {
-  const { colors } = useAppTheme();
+  const { colors, style: themeStyle } = useAppTheme();
+  const pillRadius = themeStyle === "material" ? 20 : 10;
   const listRef = useRef<FlatList<T>>(null);
 
   const scrollToIndex = (index: number, animated: boolean) => {
@@ -54,7 +55,7 @@ function Wheel<T extends number | string>({
           left: 0,
           right: 0,
           height: ITEM_H,
-          borderRadius: 10,
+          borderRadius: pillRadius,
           backgroundColor: colors.surfaceAlt,
         }}
       />
@@ -121,7 +122,8 @@ export function TimePicker({
   ampm: AmPm;
   onChange: (hour: number, minute: number, ampm: AmPm) => void;
 }) {
-  const { colors } = useAppTheme();
+  const { colors, style: themeStyle } = useAppTheme();
+  const pillRadius = themeStyle === "material" ? 20 : 10;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", columnGap: 6 }}>
       <Wheel
@@ -151,7 +153,7 @@ export function TimePicker({
               style={{
                 paddingVertical: 8,
                 paddingHorizontal: 14,
-                borderRadius: 10,
+                borderRadius: pillRadius,
                 backgroundColor: active ? colors.accent : colors.surfaceAlt,
               }}
             >

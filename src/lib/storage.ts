@@ -1,5 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { todayKey } from "./dates";
+import {
+  DEFAULT_STREAK_ICON,
+  isStreakIconKey,
+  type StreakIconKey,
+} from "./streakIcons";
 
 export const STORAGE_KEYS = {
   habits: "habits",
@@ -21,6 +26,30 @@ export type Habit = {
   notificationId: string | null;
 };
 
+/**
+ * A file attached to a note. Binaries live on disk under the app's document
+ * directory — `uri` is always a path RELATIVE to that directory (never
+ * absolute, never base64) so the JSON blob in AsyncStorage stays small and
+ * portable across installs.
+ */
+export type NoteAttachment = {
+  id: string;
+  kind: "image" | "pdf";
+  /** Relative path, e.g. "notes/<noteId>/<attachmentId>.jpg". */
+  uri: string;
+  fileName: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  /** Images only. */
+  width?: number;
+  height?: number;
+  /** PDFs only: approximate page count from the file. */
+  pageCount?: number;
+  /** PDFs only: best-effort extracted text (capped), "" when none found. */
+  extractedText?: string;
+  createdAt: number;
+};
+
 export type Note = {
   id: string;
   title: string;
@@ -28,11 +57,20 @@ export type Note = {
   updatedAt: number;
   /** Pinned notes float to the top of the list. */
   pinned: boolean;
+  createdAt: number;
+  tags: string[];
+  /** Archived notes are hidden from the main list. */
+  archived: boolean;
+  attachments: NoteAttachment[];
 };
+
+export type { StreakIconKey };
 
 export type Streak = {
   id: string;
   name: string;
+  /** Selectable icon shown for this streak (see streakIcons.ts). */
+  icon: StreakIconKey;
   checks: string[];
 };
 
@@ -74,22 +112,66 @@ const migrateHabit = (raw: unknown): Habit | null => {
   };
 };
 
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+const optionalNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+const migrateAttachment = (raw: unknown): NoteAttachment | null => {
+  const r = asRecord(raw);
+  if (!r || typeof r.id !== "string" || r.id.length === 0) return null;
+  if (r.kind !== "image" && r.kind !== "pdf") return null;
+  if (typeof r.uri !== "string" || r.uri.length === 0) return null;
+  if (typeof r.fileName !== "string") return null;
+  return {
+    id: r.id,
+    kind: r.kind,
+    uri: r.uri,
+    fileName: r.fileName,
+    mimeType: optionalString(r.mimeType),
+    sizeBytes: optionalNumber(r.sizeBytes),
+    width: optionalNumber(r.width),
+    height: optionalNumber(r.height),
+    pageCount: optionalNumber(r.pageCount),
+    extractedText:
+      typeof r.extractedText === "string"
+        ? r.extractedText.slice(0, 100_000)
+        : undefined,
+    createdAt: asNumber(r.createdAt, Date.now()),
+  };
+};
+
 const migrateNote = (raw: unknown): Note | null => {
   const r = asRecord(raw);
   if (!r || typeof r.id !== "string") return null;
+  const updatedAt = asNumber(r.updatedAt, Date.now());
   return {
     id: r.id,
     title: typeof r.title === "string" ? r.title : "",
     body: typeof r.body === "string" ? r.body : "",
-    updatedAt: asNumber(r.updatedAt, Date.now()),
+    updatedAt,
     pinned: r.pinned === true,
+    createdAt: asNumber(r.createdAt, updatedAt),
+    tags: asStringArray(r.tags).slice(0, 12),
+    archived: r.archived === true,
+    attachments: Array.isArray(r.attachments)
+      ? r.attachments
+          .map(migrateAttachment)
+          .filter((a): a is NoteAttachment => a !== null)
+      : [],
   };
 };
 
 const migrateStreak = (raw: unknown): Streak | null => {
   const r = asRecord(raw);
   if (!r || typeof r.id !== "string" || typeof r.name !== "string") return null;
-  return { id: r.id, name: r.name, checks: asStringArray(r.checks) };
+  return {
+    id: r.id,
+    name: r.name,
+    icon: isStreakIconKey(r.icon) ? r.icon : DEFAULT_STREAK_ICON,
+    checks: asStringArray(r.checks),
+  };
 };
 
 export async function loadHabits(options?: {
@@ -136,12 +218,14 @@ export async function loadNotes(options?: {
   }
 }
 
+/**
+ * Notes are written with the full-array rewrite like everything else, but
+ * failures are THROWN here: the editor's save pill must never claim "Saved"
+ * for a write that did not land (attachments make the blob bigger, quota
+ * failures are a real possibility). Callers handle the rejection.
+ */
 export async function saveNotes(notes: Note[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
-  } catch (error) {
-    console.error("Failed to save notes", error);
-  }
+  await AsyncStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
 }
 
 export async function loadStreaks(options?: {

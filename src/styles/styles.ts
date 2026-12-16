@@ -64,17 +64,19 @@ export const materialDarkColors: ThemeColors = {
   surfaceAlt: "#26232b",
   border: "#36343b",
   text: "#e6e0e9",
-  muted: "#cac4d0",
+  // Dimmer than Classic's muted so secondary text separates from body text.
+  muted: "#a8a0b5",
   accent: "#d0bcff",
   onAccent: "#0f1b24",
   danger: "#f2b8b5",
+  // Distinct MD3 pastel palette (Classic uses the muted set above it).
   palette: [
-    "#8fa9d9",
-    "#7bbfa8",
-    "#d9a15f",
-    "#d98a97",
-    "#a99ad9",
-    "#9ac48f",
+    "#d0bcff",
+    "#9fd8c9",
+    "#e8c07d",
+    "#f2a7bb",
+    "#a5c8f0",
+    "#b5d99c",
   ],
 };
 
@@ -84,17 +86,17 @@ export const materialLightColors: ThemeColors = {
   surfaceAlt: "#f3edf7",
   border: "#e2dfe7",
   text: "#1d1b20",
-  muted: "#49454f",
+  muted: "#5d5866",
   accent: "#6750a4",
   onAccent: "#ffffff",
   danger: "#b3261e",
   palette: [
-    "#4f6fae",
-    "#2f8578",
-    "#b5792f",
-    "#b05563",
-    "#6f5fae",
-    "#4f8a3f",
+    "#6750a4",
+    "#006a5e",
+    "#8a5a00",
+    "#9d4e63",
+    "#3f6699",
+    "#4c7a3f",
   ],
 };
 
@@ -159,10 +161,21 @@ export function buildAccentTheme(
 ): ThemeColors {
   const base = baseFor(style, mode);
   const preset = ACCENTS.find((a) => a.key === key) ?? ACCENTS[0];
-  const accent = mode === "dark" ? preset.dark : preset.light;
+  const presetAccent = mode === "dark" ? preset.dark : preset.light;
+  // Material must look like Material, not Classic with bigger corners: its
+  // accent is the chosen preset shifted toward the MD3 base accent, so the
+  // same "Blue" selection reads as MD3's tonal purple-blue in Material.
+  const accent =
+    style === "material"
+      ? tint(presetAccent, base.accent, 0.38)
+      : presetAccent;
   // Material keeps its tonal surfaces cleaner, so tint them less.
   const [bgTint, surfaceTint, altTint, borderTint] =
     style === "material" ? [0.04, 0.03, 0.05, 0.08] : [0.07, 0.06, 0.07, 0.1];
+  // Text on the accent follows the accent's own luminance, not just the mode
+  // (a light Material accent in dark mode still needs dark text, etc.).
+  const [ar, ag, ab] = hexToRgb(accent);
+  const luminance = (0.299 * ar + 0.587 * ag + 0.114 * ab) / 255;
   return {
     background: tint(base.background, accent, bgTint),
     surface: tint(base.surface, accent, surfaceTint),
@@ -171,7 +184,7 @@ export function buildAccentTheme(
     text: base.text,
     muted: base.muted,
     accent,
-    onAccent: mode === "dark" ? "#0f1b24" : "#ffffff",
+    onAccent: luminance > 0.55 ? "#141218" : "#ffffff",
     danger: base.danger,
     palette: base.palette,
   };
@@ -189,10 +202,14 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
   const cardRadius = material ? 20 : 12;
   const inputRadius = material ? 16 : 10;
   const buttonRadius = material ? 28 : 10;
+  const sheetRadius = material ? 28 : 24;
+  const menuItemRadius = material ? 20 : 12;
+  const chipRadius = material ? 16 : 12;
   const cardOutline = material
     ? {
         borderWidth: 1,
         borderColor: colors.border,
+        elevation: 1,
       }
     : {};
 
@@ -218,8 +235,9 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
       textAlign: "center",
       color: colors.text,
       fontFamily: fonts.bold,
-      fontSize: 30,
+      fontSize: material ? 28 : 30,
       fontWeight: "900",
+      letterSpacing: material ? -0.3 : 0,
     },
     sectionHeader: {
       color: colors.muted,
@@ -335,7 +353,7 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
       left: 20,
       right: 20,
       backgroundColor: colors.surfaceAlt,
-      borderRadius: 12,
+      borderRadius: menuItemRadius,
       paddingVertical: 14,
       paddingHorizontal: 16,
       flexDirection: "row",
@@ -464,8 +482,8 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
     },
     noteMenuSheet: {
       backgroundColor: colors.surface,
-      borderTopLeftRadius: 24,
-      borderTopRightRadius: 24,
+      borderTopLeftRadius: sheetRadius,
+      borderTopRightRadius: sheetRadius,
       paddingHorizontal: 20,
       paddingTop: 10,
       gap: 4,
@@ -511,7 +529,7 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
       gap: 14,
       paddingVertical: 14,
       paddingHorizontal: 12,
-      borderRadius: 12,
+      borderRadius: menuItemRadius,
     },
     noteMenuActionText: {
       color: colors.text,
@@ -523,7 +541,7 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.surfaceAlt,
-      borderRadius: 12,
+      borderRadius: menuItemRadius,
       paddingVertical: 14,
       marginTop: 6,
     },
@@ -990,7 +1008,7 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
     updateBadge: {
       paddingHorizontal: 10,
       paddingVertical: 4,
-      borderRadius: 12,
+      borderRadius: chipRadius,
       backgroundColor: colors.accent,
     },
     updateBadgeText: {
@@ -998,6 +1016,347 @@ export function createStyles(colors: ThemeColors, style: ThemeStyle = "classic")
       fontFamily: fonts.bold,
       fontWeight: "700",
       fontSize: 11,
+    },
+    // Notes: list thumbnails, badges and tag chips
+    noteCardThumb: {
+      width: 54,
+      height: 54,
+      borderRadius: chipRadius,
+      backgroundColor: colors.surfaceAlt,
+      marginTop: 2,
+    },
+    noteCardBadges: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: 6,
+      marginTop: 6,
+    },
+    noteBadge: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: chipRadius,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    noteBadgeText: {
+      color: colors.muted,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 11,
+    },
+    noteTagChip: {
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: chipRadius,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    noteTagChipText: {
+      color: colors.accent,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 11,
+    },
+    noteCardMeta: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginTop: 6,
+    },
+    // Notes editor: toolbar, tags, attachments, preview, footer
+    noteToolbar: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surface,
+      borderRadius: buttonRadius,
+      paddingHorizontal: 8,
+      paddingVertical: 6,
+      marginBottom: 12,
+      ...cardOutline,
+    },
+    noteToolbarButton: {
+      width: 38,
+      height: 38,
+      borderRadius: menuItemRadius,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    noteToolbarButtonActive: {
+      backgroundColor: colors.accent,
+    },
+    noteToolbarSpacer: {
+      flex: 1,
+    },
+    noteToolbarLabel: {
+      color: colors.muted,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 12,
+      marginRight: 4,
+    },
+    noteTagsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      marginBottom: 10,
+      paddingHorizontal: 2,
+    },
+    noteTagsInput: {
+      flex: 1,
+      color: colors.text,
+      fontFamily: fonts.regular,
+      fontSize: 14,
+      padding: 0,
+    },
+    noteAttachStrip: {
+      gap: 10,
+      paddingVertical: 4,
+      paddingRight: 4,
+    },
+    noteAttachThumbWrap: {
+      width: 112,
+    },
+    noteAttachThumb: {
+      width: 112,
+      height: 84,
+      borderRadius: chipRadius,
+      backgroundColor: colors.surfaceAlt,
+    },
+    noteAttachRemove: {
+      position: "absolute",
+      top: 6,
+      right: 6,
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      backgroundColor: "rgba(0,0,0,0.55)",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    noteAttachPdf: {
+      width: 168,
+      borderRadius: chipRadius,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 10,
+      gap: 4,
+    },
+    noteAttachName: {
+      color: colors.text,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 12,
+    },
+    noteAttachMeta: {
+      color: colors.muted,
+      fontFamily: fonts.regular,
+      fontSize: 11,
+    },
+    noteAttachActions: {
+      flexDirection: "row",
+      gap: 12,
+      marginTop: 4,
+    },
+    noteAttachActionText: {
+      color: colors.accent,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 12,
+    },
+    noteEditorFooter: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingTop: 8,
+    },
+    noteEditorMetaText: {
+      color: colors.muted,
+      fontFamily: fonts.regular,
+      fontSize: 12,
+    },
+    notePreviewBody: {
+      color: colors.text,
+      fontFamily: fonts.regular,
+      fontSize: 16,
+      lineHeight: 24,
+    },
+    notePreviewHeading: {
+      color: colors.text,
+      fontFamily: fonts.bold,
+      fontWeight: "800",
+      fontSize: 20,
+      marginTop: 10,
+      marginBottom: 4,
+    },
+    notePreviewSubheading: {
+      color: colors.text,
+      fontFamily: fonts.bold,
+      fontWeight: "700",
+      fontSize: 17,
+      marginTop: 8,
+      marginBottom: 4,
+    },
+    notePreviewCheckbox: {
+      color: colors.muted,
+      fontFamily: fonts.regular,
+      fontSize: 16,
+      lineHeight: 24,
+      marginLeft: 4,
+    },
+    notePreviewBullet: {
+      color: colors.text,
+      fontFamily: fonts.regular,
+      fontSize: 16,
+      lineHeight: 24,
+      marginLeft: 4,
+    },
+    // Streaks hero + icon picker + tiers
+    streakHero: {
+      backgroundColor: colors.surface,
+      borderRadius: cardRadius,
+      padding: 18,
+      marginBottom: 16,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 16,
+      ...cardOutline,
+    },
+    streakHeroTile: {
+      width: 64,
+      height: 64,
+      borderRadius: material ? 20 : 32,
+      backgroundColor: colors.accent,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    streakHeroValue: {
+      color: colors.text,
+      fontFamily: fonts.bold,
+      fontWeight: "900",
+      fontSize: 30,
+    },
+    streakHeroLabel: {
+      color: colors.muted,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 13,
+      marginTop: 2,
+    },
+    streakHeroStats: {
+      alignItems: "flex-end",
+      gap: 4,
+    },
+    streakHeroStatValue: {
+      color: colors.accent,
+      fontFamily: fonts.bold,
+      fontWeight: "800",
+      fontSize: 18,
+    },
+    streakHeroStatLabel: {
+      color: colors.muted,
+      fontFamily: fonts.regular,
+      fontSize: 11,
+      textAlign: "right",
+    },
+    streakTierPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: chipRadius,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      alignSelf: "flex-start",
+      marginTop: 4,
+    },
+    streakTierText: {
+      color: colors.muted,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 11,
+    },
+    streakDayToday: {
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: chipRadius,
+      paddingVertical: 6,
+      paddingHorizontal: 4,
+    },
+    streakDayDoneIcon: {
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    streakIconPicker: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 10,
+      marginBottom: 16,
+    },
+    streakIconOption: {
+      width: 46,
+      height: 46,
+      borderRadius: menuItemRadius,
+      backgroundColor: colors.surfaceAlt,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 2,
+      borderColor: "transparent",
+    },
+    streakIconOptionActive: {
+      backgroundColor: colors.accent,
+      borderColor: colors.text,
+    },
+    streakIconPickerLabel: {
+      color: colors.muted,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 12,
+      letterSpacing: 0.4,
+      textTransform: "uppercase",
+      marginBottom: 8,
+    },
+    streakDayRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 4,
+    },
+    streakDayRowTile: {
+      width: 36,
+      height: 36,
+      borderRadius: chipRadius,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    streakDayRowName: {
+      flex: 1,
+      color: colors.text,
+      fontFamily: fonts.semibold,
+      fontWeight: "600",
+      fontSize: 15,
+    },
+    streakEmptyButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      backgroundColor: colors.accent,
+      borderRadius: buttonRadius,
+      paddingHorizontal: 18,
+      paddingVertical: 12,
+      marginTop: 16,
+    },
+    streakEmptyButtonText: {
+      color: colors.onAccent,
+      fontFamily: fonts.bold,
+      fontWeight: "700",
+      fontSize: 15,
     },
   });
 }

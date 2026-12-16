@@ -18,6 +18,7 @@ import Svg, {
 } from "react-native-svg";
 import { dayKey, shiftDays } from "../../lib/dates";
 import { checkTime, currentStreak, longestStreak } from "../../lib/streaks";
+import { streakIconFor } from "../../lib/streakIcons";
 import { readSettings } from "../../lib/settings";
 import {
   loadHabits,
@@ -85,6 +86,7 @@ type TopStreak = {
   id: string;
   name: string;
   days: number;
+  icon: string;
 };
 
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -326,6 +328,7 @@ export default function StatisticsScreen() {
                 id: s.id,
                 name: s.name,
                 days: longestStreak(s.checks),
+                icon: s.icon,
               }))
               .sort((a, b) => b.days - a.days)
               .slice(0, 3),
@@ -713,7 +716,7 @@ export default function StatisticsScreen() {
             {topStreaks.map((streak) => (
               <StatRow
                 key={streak.id}
-                icon="flame-outline"
+                icon={streakIconFor(streak.icon).outline}
                 label={streak.name}
                 value={`${streak.days} day${streak.days === 1 ? "" : "s"}`}
               />

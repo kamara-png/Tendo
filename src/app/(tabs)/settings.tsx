@@ -42,8 +42,10 @@ import {
   readSettings,
   type SettingsState,
 } from "../../lib/settings";
+import { deleteNoteFiles } from "../../lib/noteAttachments";
 import {
   loadHabits,
+  loadNotes,
   notifyStorageChanged,
   saveHabits,
   STORAGE_KEYS,
@@ -106,7 +108,7 @@ function ToggleRow({
       <Switch
         value={value}
         onValueChange={onValueChange}
-        thumbColor={value ? colors.text : "#fafafa"}
+        thumbColor={value ? colors.text : colors.muted}
         trackColor={{ false: colors.surfaceAlt, true: colors.accent }}
       />
     </View>
@@ -324,6 +326,13 @@ export default function SettingsScreen() {
         const stored = await loadHabits();
         for (const h of stored) {
           await cancelReminderAsync(h.notificationId);
+        }
+      }
+      if (confirmTarget === "notes") {
+        // Attachment binaries live on disk — purge them with the metadata.
+        const stored = await loadNotes();
+        for (const n of stored) {
+          await deleteNoteFiles(n);
         }
       }
       await AsyncStorage.removeItem(key);
@@ -657,6 +666,26 @@ export default function SettingsScreen() {
               </View>
               <Text style={styles.settingsRowLabel}>Send test alarm</Text>
             </Pressable>
+          </View>
+        </View>
+
+        <View style={styles.settingsSection}>
+          <Text style={styles.settingsSectionTitle}>Widgets</Text>
+          <View style={styles.settingsCard}>
+            <View style={styles.settingsRow}>
+              <View style={styles.settingsRowIcon}>
+                <Ionicons name="grid-outline" size={20} color={colors.accent} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.settingsRowLabel}>Home-screen widgets</Text>
+                <Text style={styles.settingsRowSub}>
+                  Long-press your home screen → Widgets → Tendo. Quick actions
+                  jump straight into each tab; “Today” shows to-dos left,
+                  streaks done today and your best streak (refreshes about
+                  every 30 minutes).
+                </Text>
+              </View>
+            </View>
           </View>
         </View>
 

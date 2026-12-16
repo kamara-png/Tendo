@@ -50,9 +50,46 @@ const makeIcon = (spec: TabIconSpec) => {
   return TabIcon;
 };
 
+// Created once at module level: calling makeIcon() inside render minted new
+// component types on every render (including theme switches), remounting
+// every tab icon and causing flicker.
+const ICONS = {
+  todos: makeIcon({
+    symbol: "checkmark.circle",
+    symbolActive: "checkmark.circle.fill",
+    focused: "checkmark-circle",
+    unfocused: "checkmark-circle-outline",
+  }),
+  notes: makeIcon({
+    symbol: "doc.text",
+    symbolActive: "doc.text.fill",
+    focused: "document",
+    unfocused: "document-outline",
+  }),
+  streaks: makeIcon({
+    symbol: "flame",
+    symbolActive: "flame.fill",
+    focused: "flame",
+    unfocused: "flame-outline",
+  }),
+  stats: makeIcon({
+    symbol: "chart.bar",
+    symbolActive: "chart.bar.fill",
+    focused: "podium",
+    unfocused: "podium-outline",
+  }),
+  settings: makeIcon({
+    symbol: "gearshape",
+    symbolActive: "gearshape.fill",
+    focused: "settings",
+    unfocused: "settings-outline",
+  }),
+};
+
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
-  const { mode, colors } = useAppTheme();
+  const { mode, colors, style: themeStyle } = useAppTheme();
+  const material = themeStyle === "material";
 
   const useGlass = Platform.OS === "ios" && isGlassEffectAPIAvailable();
 
@@ -66,16 +103,21 @@ export default function TabLayout() {
       borderRadius: sizes.tabBarHeight / 2,
       borderTopWidth: 0,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: mode === "dark" ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.12)",
-      backgroundColor: "transparent",
+      // Material gets a solid tonal surface; Classic keeps the frosted pill.
+      borderColor: material
+        ? colors.border
+        : mode === "dark"
+          ? "rgba(255,255,255,0.18)"
+          : "rgba(0,0,0,0.12)",
+      backgroundColor: material ? colors.surface : "transparent",
       overflow: "hidden",
-      elevation: 0,
+      elevation: material ? 6 : 0,
       shadowColor: "#000",
-      shadowOpacity: 0.3,
+      shadowOpacity: material ? 0.25 : 0.3,
       shadowRadius: 16,
       shadowOffset: { width: 0, height: 6 },
     }),
-    [insets.bottom, mode],
+    [insets.bottom, mode, material, colors.border, colors.surface],
   );
 
   const glassTint = useMemo<BlurTint>(
@@ -91,7 +133,7 @@ export default function TabLayout() {
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
         tabBarBackground: () =>
-          useGlass ? (
+          material && Platform.OS !== "ios" ? null : useGlass ? (
             <GlassView
               style={StyleSheet.absoluteFill}
               glassEffectStyle="regular"
@@ -121,60 +163,35 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Todos",
-          tabBarIcon: makeIcon({
-            symbol: "checkmark.circle",
-            symbolActive: "checkmark.circle.fill",
-            focused: "checkmark-circle",
-            unfocused: "checkmark-circle-outline",
-          }),
+          tabBarIcon: ICONS.todos,
         }}
       />
       <Tabs.Screen
         name="notes"
         options={{
           title: "Notes",
-          tabBarIcon: makeIcon({
-            symbol: "doc.text",
-            symbolActive: "doc.text.fill",
-            focused: "document",
-            unfocused: "document-outline",
-          }),
+          tabBarIcon: ICONS.notes,
         }}
       />
       <Tabs.Screen
         name="streaks"
         options={{
           title: "Streaks",
-          tabBarIcon: makeIcon({
-            symbol: "flame",
-            symbolActive: "flame.fill",
-            focused: "flame",
-            unfocused: "flame-outline",
-          }),
+          tabBarIcon: ICONS.streaks,
         }}
       />
       <Tabs.Screen
         name="statistics"
         options={{
           title: "Stats",
-          tabBarIcon: makeIcon({
-            symbol: "chart.bar",
-            symbolActive: "chart.bar.fill",
-            focused: "podium",
-            unfocused: "podium-outline",
-          }),
+          tabBarIcon: ICONS.stats,
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: "Settings",
-          tabBarIcon: makeIcon({
-            symbol: "gearshape",
-            symbolActive: "gearshape.fill",
-            focused: "settings",
-            unfocused: "settings-outline",
-          }),
+          tabBarIcon: ICONS.settings,
         }}
       />
     </Tabs>

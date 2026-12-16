@@ -1,5 +1,26 @@
 [
   {
+    "version": "1.2.0",
+    "publishedAt": "2026-12-16T00:00:00Z",
+    "added": [
+      "Notes can hold files: import a PDF (its text is extracted and can be inserted into the note) or add photos from your library or camera",
+      "Note editor toolbar: bold, italic, headings, checklists and bullets at the cursor, plus a reading preview",
+      "Note tags, archive, duplicate and share, with search across tags and attached files, and sort by recent/title/created",
+      "Every streak gets its own icon — flame, leaf, bolt, heart, trophy, workout, reading and more — chosen when you add or edit it",
+      "Streaks redesign: hero card with your best streak, tier milestones (Warming up, One week strong, Monthly habit…), and today highlighted in the week",
+      "Restart any streak from its menu: history cleared, back to zero, streak kept",
+      "Android home-screen widgets: quick actions into every tab, and a Today widget with to-dos left, streaks done today and your best streak"
+    ],
+    "changed": [
+      "Material theme is now visibly Material: its own accent tinting and palette, roomier shapes, solid tab bar surface",
+      "Notification icon in the tray is the Tendo logo instead of a plain white squircle"
+    ],
+    "fixed": [
+      "Todo alarms ring with the alarm sound again (release builds were shrinking the sound file away, and the old notification channel kept the silent fallback forever)",
+      "Switching between Classic and Material themes now applies everywhere — navigator background, tab bar, system bars — with no flash of the wrong theme on launch"
+    ]
+  },
+  {
     "version": "1.1.1",
     "publishedAt": "2026-11-11T00:00:00Z",
     "added": [

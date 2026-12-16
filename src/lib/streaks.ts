@@ -1,5 +1,39 @@
 import { dayKey, shiftDays } from "./dates";
 
+/** Milestone tiers a current streak grows through. */
+const STREAK_TIERS: { label: string; minDays: number }[] = [
+  { label: "Getting started", minDays: 1 },
+  { label: "Warming up", minDays: 3 },
+  { label: "One week strong", minDays: 7 },
+  { label: "Two weeks in", minDays: 14 },
+  { label: "Monthly habit", minDays: 30 },
+  { label: "Sixty days", minDays: 60 },
+  { label: "Century club", minDays: 100 },
+  { label: "Half a year", minDays: 180 },
+  { label: "Year of discipline", minDays: 365 },
+];
+
+export type StreakTier = {
+  label: string;
+  /** Days needed for the NEXT tier, or null at the top tier. */
+  nextAt: number | null;
+  /** Days left until the next tier, or null at the top tier. */
+  daysToNext: number | null;
+};
+
+export function streakTier(days: number): StreakTier {
+  let current = STREAK_TIERS[0];
+  for (const tier of STREAK_TIERS) {
+    if (days >= tier.minDays) current = tier;
+  }
+  const next = STREAK_TIERS.find((t) => t.minDays > days) ?? null;
+  return {
+    label: days <= 0 ? "Not started" : current.label,
+    nextAt: next?.minDays ?? null,
+    daysToNext: next ? next.minDays - days : null,
+  };
+}
+
 /** Parse a `YYYY-MM-DD` check key to a local-midnight timestamp, or null. */
 export const checkTime = (key: string): number | null => {
   const parts = key.split("-").map(Number);

@@ -6,8 +6,16 @@ export const CHIME_SOUND = "ck_chime.wav";
 /** Longer looping alarm (~4.7s) used for todo alarms. */
 export const ALARM_SOUND = "ck_alarm.wav";
 
-export const TODO_CHANNEL_ID = "todo-reminders";
-export const DAILY_CHANNEL_ID = "daily-reminders";
+/**
+ * Channel ids are versioned on purpose: Android freezes a channel's sound,
+ * importance and vibration at first creation, and v1 channels were created
+ * in release builds where the shrinker had stripped the raw sound files —
+ * so they are permanently bound to the silent/default tone. The v2 channels
+ * get the alarm sound + ALARM audio attributes on a fresh channel. Pending
+ * alarms are migrated onto v2 at load (see Todos screen / root layout).
+ */
+export const TODO_CHANNEL_ID = "todo-reminders-v2";
+export const DAILY_CHANNEL_ID = "daily-reminders-v2";
 
 export const TODO_ALARM_CATEGORY = "todo-alarm";
 export const SNOOZE_10 = "SNOOZE_10";
@@ -103,6 +111,14 @@ export async function setupNotificationsAsync(): Promise<void> {
   } catch (error) {
     console.warn("Notification category unavailable", error);
   }
+  // Create the (v2) channels up front with their sounds/attributes, instead
+  // of lazily at first schedule — a channel's sound is frozen at creation.
+  try {
+    await ensureChannelAsync();
+    await ensureDailyChannelAsync();
+  } catch (error) {
+    console.warn("Notification channels unavailable", error);
+  }
 }
 
 let channelReady = false;
@@ -119,6 +135,12 @@ export async function ensureChannelAsync(): Promise<void> {
       sound: ALARM_SOUND,
       vibrationPattern: ALARM_VIBRATION,
       enableVibrate: true,
+      // Alarm-grade audio: plays through DND/focus modes like a real alarm.
+      bypassDnd: true,
+      audioAttributes: {
+        usage: Notifications.AndroidAudioUsage.ALARM,
+        contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+      },
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     };
     await Notifications.setNotificationChannelAsync(TODO_CHANNEL_ID, channel);

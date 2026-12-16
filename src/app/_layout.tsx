@@ -6,10 +6,12 @@ import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
+import * as SystemUI from "expo-system-ui";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -17,8 +19,10 @@ import {
 } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
+  cancelReminderAsync,
   isSystemRemindersAvailable,
   requestReminderPermissions,
+  scheduleDailyReminderAsync,
   setupNotificationsAsync,
 } from "../lib/reminders";
 import { readSettings, writeSettings } from "../lib/settings";
@@ -117,6 +121,28 @@ function RootContent() {
       await setupNotificationsAsync();
       try {
         const settings = await readSettings();
+        // Move an existing daily reminder onto the v2 channel (whose sound
+        // is actually the chime): cancel + reschedule under the stored id.
+        if (
+          settings.dailyReminders &&
+          settings.dailyNotificationId &&
+          isSystemRemindersAvailable()
+        ) {
+          try {
+            await cancelReminderAsync(settings.dailyNotificationId);
+            const id = await scheduleDailyReminderAsync({
+              title: "Tendo check-in",
+              body: "Time to check your todos, notes and streaks.",
+              hour: settings.dailyHour,
+              minute: settings.dailyMinute,
+            });
+            if (id) {
+              await writeSettings({ ...settings, dailyNotificationId: id });
+            }
+          } catch (error) {
+            console.warn("Failed to migrate daily reminder", error);
+          }
+        }
         if (!settings.introSeen) {
           setIntroVisible(true);
           if (isSystemRemindersAvailable()) {
@@ -137,6 +163,13 @@ function RootContent() {
       await checkForUpdates();
     })();
   }, []);
+
+  // Android navigation bar follows the theme (background keyed to mode+style
+  // via colors.background, which changes with both).
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    SystemUI.setBackgroundColorAsync(colors.background).catch(() => {});
+  }, [colors.background]);
 
   const dismissIntro = async () => {
     setIntroVisible(false);
@@ -191,7 +224,10 @@ function RootContent() {
     <>
       <Stack
         screenOptions={{
-          contentStyle: { backgroundColor: styles.container.backgroundColor },
+          // NOTE: styles.container is a registered style id, not an object —
+          // reading .backgroundColor off it is always undefined. Use the
+          // theme token directly so the canvas switches Classic<->Material.
+          contentStyle: { backgroundColor: colors.background },
         }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -256,18 +292,23 @@ function RootContent() {
   );
 }
 
+/** Hides the native splash only once fonts AND the saved theme are ready. */
+function SplashHider({ fontsReady }: { fontsReady: boolean }) {
+  const { hydrated } = useAppTheme();
+  useEffect(() => {
+    if (fontsReady && hydrated) {
+      void SplashScreen.hideAsync();
+    }
+  }, [fontsReady, hydrated]);
+  return null;
+}
+
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
     Inter_400Regular,
     Inter_600SemiBold,
     Inter_700Bold,
   });
-
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -276,6 +317,7 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
+        <SplashHider fontsReady={Boolean(fontsLoaded || fontError)} />
         <RootContent />
       </ThemeProvider>
     </SafeAreaProvider>

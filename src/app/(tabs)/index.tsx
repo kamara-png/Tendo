@@ -155,25 +155,24 @@ export default function Index() {
       setLoaded(true);
 
       for (const h of mapped) {
-        if (
-          h.reminderAt &&
-          h.reminderAt > Date.now() &&
-          !h.notificationId
-        ) {
+        if (h.reminderAt && h.reminderAt > Date.now()) {
           try {
+            // Cancel + reschedule every launch: this migrates alarms booked
+            // on the old (silent, immutable) v1 channel onto the v2 channel
+            // with the real alarm sound, and re-books any whose system
+            // notification was never created (in-app-only ones).
+            await cancelReminderAsync(h.notificationId);
             const id = await scheduleReminderAsync({
               title: h.name,
               body: "Your ck chime alarm is up — time for this todo.",
               timeMs: h.reminderAt,
               habitId: h.id,
             });
-            if (id) {
-              setHabits((prev) =>
-                prev.map((x) =>
-                  x.id === h.id ? { ...x, notificationId: id } : x,
-                ),
-              );
-            }
+            setHabits((prev) =>
+              prev.map((x) =>
+                x.id === h.id ? { ...x, notificationId: id } : x,
+              ),
+            );
             // If id is null, system notifications are unavailable
             // (Expo Go / web). reminderAt is still kept so the in-app
             // fallback below can fire while the app is open.

@@ -5,29 +5,45 @@ import {
   AppState,
   BackHandler,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
+  type TextInputSelectionChangeEventData,
 } from "react-native";
 import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
-import { colorForIndex } from "../../lib/colors";
+import { colorForId } from "../../lib/colors";
 import { successFeedback, tapFeedback } from "../../lib/haptics";
+import {
+  AttachmentError,
+  absoluteUri,
+  copyAttachmentsForDuplicate,
+  deleteAttachmentFile,
+  deleteNoteFiles,
+  humanSize,
+  openAttachment,
+  pickImageAttachment,
+  pickPdfAttachment,
+} from "../../lib/noteAttachments";
 import { readSettings } from "../../lib/settings";
 import {
   loadNotes,
   saveNotes,
   subscribeStorageChanges,
   type Note,
+  type NoteAttachment,
 } from "../../lib/storage";
 import { sizes } from "../../styles/styles";
 import { useAppTheme } from "../../theme";
@@ -43,14 +59,100 @@ const formatDate = (ts: number) =>
 /** Collapse whitespace for a single-line list preview. */
 const previewText = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** Empty drafts are never written to storage. */
+/** Empty drafts (no text, no files) are never written to storage. */
 const hasContent = (note: Note) =>
-  note.title.trim().length > 0 || note.body.trim().length > 0;
+  note.title.trim().length > 0 ||
+  note.body.trim().length > 0 ||
+  (note.attachments?.length ?? 0) > 0;
+
+const wordCount = (text: string) =>
+  text.trim() === "" ? 0 : text.trim().split(/\s+/).length;
+
+const parseTags = (text: string): string[] => {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const raw of text.split(",")) {
+    const tag = raw.trim().toLowerCase();
+    if (tag && !seen.has(tag)) {
+      seen.add(tag);
+      tags.push(tag);
+    }
+  }
+  return tags.slice(0, 12);
+};
 
 /** Wait this long after the last keystroke before writing to storage. */
 const AUTOSAVE_DELAY_MS = 600;
 
-type SaveStatus = "saved" | "pending" | "saving";
+type SaveStatus = "saved" | "pending" | "saving" | "error";
+type SortMode = "updated" | "title" | "created";
+
+const SORT_OPTIONS: { key: SortMode; label: string }[] = [
+  { key: "updated", label: "Recent" },
+  { key: "title", label: "Title" },
+  { key: "created", label: "Created" },
+];
+
+/** Render one markdown-ish note line for preview mode. */
+function PreviewLine({ line }: { line: string }) {
+  const { styles } = useAppTheme();
+  const bold = (text: string) => {
+    const parts = text.split(/\*\*(.+?)\*\*/g);
+    return parts.map((part, i) =>
+      i % 2 === 1 ? (
+        <Text key={i} style={{ fontWeight: "800" }}>
+          {part}
+        </Text>
+      ) : (
+        <Text key={i}>{part}</Text>
+      ),
+    );
+  };
+
+  const heading = /^(#{1,2})\s+(.*)$/.exec(line);
+  if (heading) {
+    return (
+      <Text
+        style={
+          heading[1].length === 1
+            ? styles.notePreviewHeading
+            : styles.notePreviewSubheading
+        }
+      >
+        {bold(heading[2])}
+      </Text>
+    );
+  }
+  const task = /^(\s*)[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
+  if (task) {
+    const done = task[2].toLowerCase() === "x";
+    return (
+      <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
+        <Text style={[styles.notePreviewCheckbox, done && { color: "#7bbfa8" }]}>
+          {done ? "☑" : "☐"}
+        </Text>
+        <Text
+          style={[
+            styles.notePreviewBullet,
+            done && { textDecorationLine: "line-through", opacity: 0.65 },
+          ]}
+        >
+          {bold(task[3])}
+        </Text>
+      </View>
+    );
+  }
+  const bullet = /^(\s*)[-*]\s+(.*)$/.exec(line);
+  if (bullet) {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
+        <Text style={styles.notePreviewBullet}>•</Text>
+        <Text style={styles.notePreviewBullet}>{bold(bullet[2])}</Text>
+      </View>
+    );
+  }
+  return <Text style={styles.notePreviewBody}>{bold(line) || " "}</Text>;
+}
 
 export default function NotesScreen() {
   const { colors, styles } = useAppTheme();
@@ -62,8 +164,16 @@ export default function NotesScreen() {
   const [menuNoteId, setMenuNoteId] = useState<string | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>("updated");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  const [preview, setPreview] = useState(false);
+  const [attaching, setAttaching] = useState(false);
+  const [fullscreen, setFullscreen] = useState<NoteAttachment | null>(null);
+  const [tagsText, setTagsText] = useState("");
+  const [sel, setSel] = useState({ start: 0, end: 0 });
+  const bodyRef = useRef<TextInput>(null);
 
   const notesRef = useRef<Note[]>([]);
   const loadedRef = useRef(false);
@@ -84,6 +194,8 @@ export default function NotesScreen() {
 
   // Write the latest notes to storage, cancelling any debounced write that is
   // still pending. Saves are chained so two flushes can never land out of order.
+  // On failure the revision stays un-queued and the pill shows Retry (saveNotes
+  // now throws instead of swallowing quota errors).
   const flushSave = useCallback((): Promise<void> => {
     if (!loadedRef.current) return Promise.resolve();
     if (revisionRef.current <= queuedRevisionRef.current) {
@@ -101,13 +213,20 @@ export default function NotesScreen() {
 
     const save = saveChainRef.current.then(() => saveNotes(snapshot));
     saveChainRef.current = save.catch(() => {});
-    void save.then(() => {
-      savedRevisionRef.current = revision;
-      setSaveStatus(
-        revisionRef.current === revision ? "saved" : "pending",
-      );
-    });
-    return save;
+    void save.then(
+      () => {
+        savedRevisionRef.current = revision;
+        setSaveStatus(
+          revisionRef.current === revision ? "saved" : "pending",
+        );
+      },
+      (error) => {
+        console.error("Failed to save notes", error);
+        queuedRevisionRef.current = savedRevisionRef.current;
+        if (revisionRef.current === revision) setSaveStatus("error");
+      },
+    );
+    return save.catch(() => {});
   }, []);
 
   // Debounced autosave: every edit resets the timer, so storage only sees one
@@ -197,20 +316,42 @@ export default function NotesScreen() {
   const selected = notes.find((n) => n.id === selectedId) ?? null;
   const menuNote = notes.find((n) => n.id === menuNoteId) ?? null;
 
+  // Seed the tags field whenever a different note is opened.
+  useEffect(() => {
+    const note = notesRef.current.find((n) => n.id === selectedId);
+    setTagsText(note?.tags.join(", ") ?? "");
+    setPreview(false);
+    setSel({ start: 0, end: 0 });
+  }, [selectedId]);
+
   const visibleNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = notes.filter((n) => {
-      const matchesQuery =
-        !q ||
-        n.title.toLowerCase().includes(q) ||
-        n.body.toLowerCase().includes(q);
-      return matchesQuery;
+      if (!hasContent(n)) return false;
+      if (showArchived ? !n.archived : n.archived) return false;
+      if (!q) return true;
+      const haystacks = [
+        n.title,
+        n.body,
+        ...n.tags,
+        ...(n.attachments?.map((a) => `${a.fileName} ${a.extractedText ?? ""}`) ??
+          []),
+      ];
+      return haystacks.some((h) => h.toLowerCase().includes(q));
     });
     return filtered.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (sortMode === "title") {
+        return (a.title.trim() || "Untitled").localeCompare(
+          b.title.trim() || "Untitled",
+        );
+      }
+      if (sortMode === "created") return b.createdAt - a.createdAt;
       return b.updatedAt - a.updatedAt;
     });
-  }, [notes, searchQuery]);
+  }, [notes, searchQuery, showArchived, sortMode]);
+
+  const archivedCount = notes.filter((n) => n.archived && hasContent(n)).length;
 
   const toggleSearch = () => {
     if (searchVisible) setSearchQuery("");
@@ -249,12 +390,17 @@ export default function NotesScreen() {
   }, [selectedId, closeEditor]);
 
   const createNote = () => {
+    const now = Date.now();
     const note: Note = {
-      id: Date.now().toString(),
+      id: now.toString(),
       title: "",
       body: "",
-      updatedAt: Date.now(),
+      updatedAt: now,
       pinned: false,
+      createdAt: now,
+      tags: [],
+      archived: false,
+      attachments: [],
     };
     // Don't mark a blank draft dirty: adding a note alone must not write
     // anything to storage.
@@ -264,7 +410,9 @@ export default function NotesScreen() {
   };
 
   const updateSelected = (
-    patch: Partial<Pick<Note, "title" | "body" | "pinned">>,
+    patch: Partial<
+      Pick<Note, "title" | "body" | "pinned" | "tags" | "archived" | "attachments">
+    >,
   ) => {
     if (!selectedId) return;
     markDirty();
@@ -275,6 +423,142 @@ export default function NotesScreen() {
     );
   };
 
+  const commitTags = () => {
+    if (!selected) return;
+    const tags = parseTags(tagsText);
+    if (tags.join(",") !== selected.tags.join(",")) updateSelected({ tags });
+  };
+
+  // --- Editor toolbar insertions -------------------------------------------
+  const applyToSelection = useCallback(
+    (build: (chosen: string) => { text: string; cursorOffset: number }) => {
+      if (!selectedId) return;
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (!current) return;
+      const body = current.body;
+      const { start, end } = sel;
+      const chosen = body.slice(start, end);
+      const { text, cursorOffset } = build(chosen || "text");
+      const next =
+        body.slice(0, start) + text + body.slice(end);
+      markDirty();
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === selectedId
+            ? { ...n, body: next, updatedAt: Date.now() }
+            : n,
+        ),
+      );
+      const pos = start + cursorOffset;
+      requestAnimationFrame(() => {
+        bodyRef.current?.focus();
+        bodyRef.current?.setSelection?.(pos, pos);
+        setSel({ start: pos, end: pos });
+      });
+    },
+    [markDirty, selectedId, sel],
+  );
+
+  const insertWrapped = (before: string, after: string) =>
+    applyToSelection((chosen) => ({
+      text: `${before}${chosen}${after}`,
+      cursorOffset: before.length + chosen.length,
+    }));
+
+  const insertLinePrefix = (prefix: string) =>
+    applyToSelection((chosen) => ({
+      text: `${prefix}${chosen}`,
+      cursorOffset: prefix.length + (chosen === "text" ? 0 : chosen.length),
+    }));
+
+  const onSelectionChange = (e: { nativeEvent: TextInputSelectionChangeEventData }) => {
+    setSel(e.nativeEvent.selection);
+  };
+
+  // --- Attachments ----------------------------------------------------------
+  const addPdf = async () => {
+    if (!selected || attaching) return;
+    setAttaching(true);
+    try {
+      const attachment = await pickPdfAttachment(selected.id);
+      if (attachment) {
+        updateSelected({
+          attachments: [...(selected.attachments ?? []), attachment],
+        });
+        void successFeedback();
+      }
+    } catch (error) {
+      Alert.alert(
+        "Couldn't add PDF",
+        error instanceof AttachmentError
+          ? error.message
+          : "Something went wrong importing that PDF.",
+      );
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const addImage = async (source: "library" | "camera") => {
+    if (!selected || attaching) return;
+    setAttaching(true);
+    try {
+      const attachment = await pickImageAttachment(selected.id, source);
+      if (attachment) {
+        updateSelected({
+          attachments: [...(selected.attachments ?? []), attachment],
+        });
+        void successFeedback();
+      }
+    } catch (error) {
+      Alert.alert(
+        "Couldn't add image",
+        error instanceof AttachmentError
+          ? error.message
+          : "Something went wrong adding that image.",
+      );
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const promptAddImage = () => {
+    Alert.alert("Add image", undefined, [
+      { text: "Photo library", onPress: () => void addImage("library") },
+      { text: "Take photo", onPress: () => void addImage("camera") },
+      { text: "Cancel", style: "cancel" },
+    ]);
+  };
+
+  const removeAttachment = (attachment: NoteAttachment) => {
+    if (!selected) return;
+    updateSelected({
+      attachments: (selected.attachments ?? []).filter(
+        (a) => a.id !== attachment.id,
+      ),
+    });
+    void deleteAttachmentFile(attachment);
+    if (fullscreen?.id === attachment.id) setFullscreen(null);
+  };
+
+  const openOne = async (attachment: NoteAttachment) => {
+    try {
+      await openAttachment(attachment);
+    } catch {
+      Alert.alert("Couldn't open file", "No app on this device can open it.");
+    }
+  };
+
+  const insertExtractedText = (attachment: NoteAttachment) => {
+    if (!selected || !attachment.extractedText) return;
+    const separator = selected.body.trim() ? "\n\n" : "";
+    updateSelected({
+      body: `${selected.body}${separator}— from ${attachment.fileName} —\n${attachment.extractedText}`,
+    });
+    void successFeedback();
+  };
+
+  // --- Note menu actions ------------------------------------------------------
   const openNoteMenu = (id: string) => {
     void tapFeedback("medium");
     setMenuNoteId(id);
@@ -295,11 +579,65 @@ export default function NotesScreen() {
     void flushSave();
   };
 
+  const toggleArchived = (id: string) => {
+    const next = notesRef.current.map((n) =>
+      n.id === id ? { ...n, archived: !n.archived, updatedAt: Date.now() } : n,
+    );
+    notesRef.current = next;
+    setNotes(next);
+    markDirty();
+    closeNoteMenu();
+    void flushSave();
+  };
+
+  const duplicateNote = async (id: string) => {
+    const source = notesRef.current.find((n) => n.id === id);
+    if (!source) return;
+    closeNoteMenu();
+    const now = Date.now();
+    const newId = now.toString();
+    const attachments = await copyAttachmentsForDuplicate(
+      newId,
+      source.attachments ?? [],
+    );
+    const copy: Note = {
+      ...source,
+      id: newId,
+      title: `${source.title.trim() || "Untitled"} copy`,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      attachments,
+    };
+    markDirty();
+    const next = notesRef.current.map((n) => n);
+    const at = next.findIndex((n) => n.id === id);
+    next.splice(at === -1 ? 0 : at + 1, 0, copy);
+    notesRef.current = next;
+    setNotes(next);
+    void successFeedback();
+    void flushSave();
+  };
+
+  const shareNote = async (note: Note) => {
+    closeNoteMenu();
+    const text = [note.title.trim(), note.body.trim()]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      await Share.share({ message: text || "Empty note", title: note.title });
+    } catch {
+      // User dismissed the share sheet.
+    }
+  };
+
   const removeNote = (id: string) => {
+    const note = notesRef.current.find((n) => n.id === id);
     markDirty();
     const next = notesRef.current.filter((n) => n.id !== id);
     notesRef.current = next;
     setNotes(next);
+    if (note) void deleteNoteFiles(note);
     void flushSave();
   };
 
@@ -316,42 +654,102 @@ export default function NotesScreen() {
     ]);
   };
 
-  const renderNote = ({ item, index }: { item: Note; index: number }) => (
-    <TouchableOpacity
-      onPress={() => selectNote(item.id)}
-      onLongPress={() => openNoteMenu(item.id)}
-      delayLongPress={450}
-      activeOpacity={0.7}
-      accessibilityHint="Long press for pin and delete options"
-    >
-      <View style={styles.noteCard}>
-        <View style={{ flexDirection: "row", gap: 12 }}>
-          <Ionicons
-            name="document-text"
-            size={20}
-            color={colorForIndex(index, colors.palette)}
-            style={{ marginTop: 2 }}
-          />
-          <View style={{ flex: 1 }}>
-            <View style={styles.noteCardTitleRow}>
-              <Text style={styles.noteCardTitle} numberOfLines={1}>
-                {item.title.trim() || "New Note"}
+  const renderNote = ({ item }: { item: Note; index: number }) => {
+    const noteColor = colorForId(item.id, colors.palette);
+    const firstImage = item.attachments?.find((a) => a.kind === "image");
+    const pdfs = item.attachments?.filter((a) => a.kind === "pdf") ?? [];
+    const images = item.attachments?.filter((a) => a.kind === "image") ?? [];
+    return (
+      <TouchableOpacity
+        onPress={() => selectNote(item.id)}
+        onLongPress={() => openNoteMenu(item.id)}
+        delayLongPress={450}
+        activeOpacity={0.7}
+        accessibilityHint="Long press for pin, duplicate and delete options"
+      >
+        <View style={styles.noteCard}>
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            {firstImage ? (
+              <Image
+                source={{ uri: absoluteUri(firstImage.uri) }}
+                style={styles.noteCardThumb}
+                resizeMode="cover"
+              />
+            ) : (
+              <Ionicons
+                name={pdfs.length > 0 ? "document" : "document-text"}
+                size={20}
+                color={noteColor}
+                style={{ marginTop: 2 }}
+              />
+            )}
+            <View style={{ flex: 1 }}>
+              <View style={styles.noteCardTitleRow}>
+                <Text style={styles.noteCardTitle} numberOfLines={1}>
+                  {item.title.trim() || "New Note"}
+                </Text>
+                {item.pinned ? (
+                  <Ionicons name="pin" size={15} color={colors.accent} />
+                ) : null}
+              </View>
+              <Text style={styles.noteCardPreview} numberOfLines={2}>
+                {previewText(item.body) ||
+                  (pdfs[0]
+                    ? pdfs[0].fileName
+                    : firstImage
+                      ? firstImage.fileName
+                      : "No additional text")}
               </Text>
-              {item.pinned ? (
-                <Ionicons name="pin" size={15} color={colors.accent} />
+              {(pdfs.length > 0 || images.length > 0 || item.tags.length > 0) ? (
+                <View style={styles.noteCardBadges}>
+                  {pdfs.map((pdf) => (
+                    <View key={pdf.id} style={styles.noteBadge}>
+                      <Ionicons
+                        name="document-text-outline"
+                        size={12}
+                        color={colors.muted}
+                      />
+                      <Text style={styles.noteBadgeText} numberOfLines={1}>
+                        PDF{pdf.pageCount ? ` · ${pdf.pageCount}p` : ""}
+                      </Text>
+                    </View>
+                  ))}
+                  {images.length > 0 ? (
+                    <View style={styles.noteBadge}>
+                      <Ionicons
+                        name="images-outline"
+                        size={12}
+                        color={colors.muted}
+                      />
+                      <Text style={styles.noteBadgeText}>
+                        {images.length} image{images.length === 1 ? "" : "s"}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {item.tags.slice(0, 3).map((tag) => (
+                    <View key={tag} style={styles.noteTagChip}>
+                      <Text style={styles.noteTagChipText}>#{tag}</Text>
+                    </View>
+                  ))}
+                </View>
               ) : null}
+              <View style={styles.noteCardMeta}>
+                <Text style={styles.noteCardDate}>
+                  {formatDate(item.updatedAt)}
+                </Text>
+                <Text style={styles.noteCardDate}>
+                  {wordCount(item.body)} words
+                </Text>
+              </View>
             </View>
-            <Text style={styles.noteCardPreview} numberOfLines={2}>
-              {previewText(item.body) || "No additional text"}
-            </Text>
-            <Text style={styles.noteCardDate}>{formatDate(item.updatedAt)}</Text>
           </View>
         </View>
-      </View>
-    </TouchableOpacity>
-  );
+      </TouchableOpacity>
+    );
+  };
 
   if (selected) {
+    const attachments = selected.attachments ?? [];
     return (
       <SafeAreaView edges={["top"]} style={styles.container}>
         <KeyboardAvoidingView
@@ -384,11 +782,13 @@ export default function NotesScreen() {
               <Pressable
                 style={[
                   styles.editorSavePill,
-                  saveStatus === "saved" && styles.editorSavePillSaved,
+                  (saveStatus === "saved" || saveStatus === "saving") &&
+                    styles.editorSavePillSaved,
+                  saveStatus === "error" && { backgroundColor: colors.danger },
                 ]}
                 onPress={() => {
-                  if (saveStatus === "saved") return;
-                  void successFeedback();
+                  if (saveStatus === "saved" || saveStatus === "saving") return;
+                  if (saveStatus !== "error") void successFeedback();
                   void flushSave();
                 }}
                 disabled={saveStatus === "saved" || saveStatus === "saving"}
@@ -398,7 +798,9 @@ export default function NotesScreen() {
                     ? "All changes saved"
                     : saveStatus === "saving"
                       ? "Saving changes"
-                      : "Save note"
+                      : saveStatus === "error"
+                        ? "Save failed, tap to retry"
+                        : "Save note"
                 }
               >
                 <Ionicons
@@ -407,24 +809,34 @@ export default function NotesScreen() {
                       ? "checkmark"
                       : saveStatus === "saving"
                         ? "sync-circle-outline"
-                        : "save-outline"
+                        : saveStatus === "error"
+                          ? "alert-circle-outline"
+                          : "save-outline"
                   }
                   size={15}
                   color={
-                    saveStatus === "saved" ? colors.accent : colors.onAccent
+                    saveStatus === "saved" || saveStatus === "saving"
+                      ? colors.accent
+                      : saveStatus === "error"
+                        ? "#ffffff"
+                        : colors.onAccent
                   }
                 />
                 <Text
                   style={[
                     styles.editorSavePillText,
-                    saveStatus === "saved" && styles.editorSavePillTextSaved,
+                    (saveStatus === "saved" || saveStatus === "saving") &&
+                      styles.editorSavePillTextSaved,
+                    saveStatus === "error" && { color: "#ffffff" },
                   ]}
                 >
                   {saveStatus === "saved"
                     ? "Saved"
                     : saveStatus === "saving"
                       ? "Saving..."
-                      : "Save"}
+                      : saveStatus === "error"
+                        ? "Retry"
+                        : "Save"}
                 </Text>
               </Pressable>
             </View>
@@ -437,18 +849,313 @@ export default function NotesScreen() {
               onChangeText={(title) => updateSelected({ title })}
               autoFocus={false}
             />
+            <View style={styles.noteTagsRow}>
+              <Ionicons name="pricetag-outline" size={16} color={colors.muted} />
+              <TextInput
+                style={styles.noteTagsInput}
+                placeholder="Tags, comma separated"
+                placeholderTextColor={colors.muted}
+                value={tagsText}
+                onChangeText={setTagsText}
+                onBlur={commitTags}
+                onSubmitEditing={commitTags}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
             <View style={styles.noteEditorDivider} />
-            <TextInput
-              style={styles.noteEditorBodyInput}
-              placeholder="Start writing..."
-              placeholderTextColor={colors.muted}
-              value={selected.body}
-              onChangeText={(body) => updateSelected({ body })}
-              multiline
-              textAlignVertical="top"
-            />
+
+            <View style={styles.noteToolbar}>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => insertWrapped("**", "**")}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Bold"
+              >
+                <Text
+                  style={{
+                    color: colors.text,
+                    fontFamily: "Inter_700Bold",
+                    fontSize: 16,
+                  }}
+                >
+                  B
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => insertWrapped("*", "*")}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Italic"
+              >
+                <Text
+                  style={{
+                    color: colors.text,
+                    fontFamily: "Inter_400Regular",
+                    fontStyle: "italic",
+                    fontSize: 16,
+                  }}
+                >
+                  I
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => insertLinePrefix("## ")}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Heading"
+              >
+                <Text
+                  style={{
+                    color: colors.text,
+                    fontFamily: "Inter_700Bold",
+                    fontSize: 14,
+                  }}
+                >
+                  H2
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => insertLinePrefix("- [ ] ")}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Checklist item"
+              >
+                <Ionicons name="checkbox-outline" size={20} color={colors.text} />
+              </Pressable>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => insertLinePrefix("- ")}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Bullet list"
+              >
+                <Ionicons name="list-outline" size={20} color={colors.text} />
+              </Pressable>
+              <View style={styles.noteToolbarSpacer} />
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={promptAddImage}
+                disabled={attaching}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Add image"
+              >
+                <Ionicons name="image-outline" size={20} color={colors.accent} />
+              </Pressable>
+              <Pressable
+                style={styles.noteToolbarButton}
+                onPress={() => void addPdf()}
+                disabled={attaching}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Import PDF"
+              >
+                <Ionicons name="document-attach-outline" size={20} color={colors.accent} />
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.noteToolbarButton,
+                  preview && styles.noteToolbarButtonActive,
+                ]}
+                onPress={() => setPreview((v) => !v)}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={preview ? "Back to editing" : "Preview note"}
+                accessibilityState={{ selected: preview }}
+              >
+                <Ionicons
+                  name={preview ? "create-outline" : "eye-outline"}
+                  size={20}
+                  color={preview ? colors.onAccent : colors.text}
+                />
+              </Pressable>
+            </View>
+
+            {preview ? (
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
+                {selected.body.trim() === "" ? (
+                  <Text style={[styles.notePreviewBody, { color: colors.muted }]}>
+                    Nothing to preview yet.
+                  </Text>
+                ) : (
+                  selected.body.split("\n").map((line, i) => (
+                    <PreviewLine key={i} line={line} />
+                  ))
+                )}
+              </ScrollView>
+            ) : (
+              <TextInput
+                ref={bodyRef}
+                style={styles.noteEditorBodyInput}
+                placeholder="Start writing... (# heading, - [ ] checklist, **bold**)"
+                placeholderTextColor={colors.muted}
+                value={selected.body}
+                onChangeText={(body) => updateSelected({ body })}
+                onSelectionChange={onSelectionChange}
+                multiline
+                textAlignVertical="top"
+              />
+            )}
+
+            {attachments.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.noteAttachStrip}
+              >
+                {attachments.map((attachment) =>
+                  attachment.kind === "image" ? (
+                    <View key={attachment.id} style={styles.noteAttachThumbWrap}>
+                      <Pressable
+                        onPress={() => setFullscreen(attachment)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${attachment.fileName}`}
+                      >
+                        <Image
+                          source={{ uri: absoluteUri(attachment.uri) }}
+                          style={styles.noteAttachThumb}
+                          resizeMode="cover"
+                        />
+                      </Pressable>
+                      <Pressable
+                        style={styles.noteAttachRemove}
+                        onPress={() => removeAttachment(attachment)}
+                        hitSlop={6}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${attachment.fileName}`}
+                      >
+                        <Ionicons name="close" size={16} color="#ffffff" />
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <View key={attachment.id} style={styles.noteAttachPdf}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <Ionicons name="document-text" size={22} color={colors.danger} />
+                        <Text style={styles.noteAttachName} numberOfLines={1}>
+                          {attachment.fileName}
+                        </Text>
+                        <Pressable
+                          onPress={() => removeAttachment(attachment)}
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${attachment.fileName}`}
+                        >
+                          <Ionicons name="close-circle" size={20} color={colors.muted} />
+                        </Pressable>
+                      </View>
+                      <Text style={styles.noteAttachMeta}>
+                        {attachment.pageCount
+                          ? `${attachment.pageCount} page${attachment.pageCount === 1 ? "" : "s"}`
+                          : "PDF"}
+                        {attachment.sizeBytes
+                          ? ` · ${humanSize(attachment.sizeBytes)}`
+                          : ""}
+                        {attachment.extractedText
+                          ? ` · text ready`
+                          : " · no readable text (scanned?)"}
+                      </Text>
+                      <View style={styles.noteAttachActions}>
+                        <Pressable
+                          onPress={() => void openOne(attachment)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open ${attachment.fileName}`}
+                        >
+                          <Text style={styles.noteAttachActionText}>Open</Text>
+                        </Pressable>
+                        {attachment.extractedText ? (
+                          <Pressable
+                            onPress={() => insertExtractedText(attachment)}
+                            accessibilityRole="button"
+                            accessibilityLabel="Insert extracted PDF text into note"
+                          >
+                            <Text style={styles.noteAttachActionText}>
+                              Insert text
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ),
+                )}
+              </ScrollView>
+            ) : null}
+
+            <View style={styles.noteEditorFooter}>
+              <Text style={styles.noteEditorMetaText}>
+                {wordCount(selected.body)} words · {selected.body.length} chars
+                {attaching ? " · adding file…" : ""}
+              </Text>
+              <Text style={styles.noteEditorMetaText}>
+                Edited {formatDate(selected.updatedAt)}
+              </Text>
+            </View>
           </View>
         </KeyboardAvoidingView>
+
+        <Modal
+          visible={fullscreen !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setFullscreen(null)}
+        >
+          <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.92)" }}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setFullscreen(null)}
+              accessibilityRole="button"
+              accessibilityLabel="Close image"
+            />
+            {fullscreen ? (
+              <>
+                <Image
+                  source={{ uri: absoluteUri(fullscreen.uri) }}
+                  style={{ flex: 1 }}
+                  resizeMode="contain"
+                />
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "center",
+                    gap: 16,
+                    paddingBottom: insets.bottom + 18,
+                    paddingTop: 10,
+                  }}
+                >
+                  <Pressable
+                    onPress={() => void openOne(fullscreen)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open image in gallery"
+                  >
+                    <Text style={styles.noteAttachActionText}>Open</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => removeAttachment(fullscreen)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove image from note"
+                  >
+                    <Text
+                      style={[styles.noteAttachActionText, { color: colors.danger }]}
+                    >
+                      Remove
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setFullscreen(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                  >
+                    <Text style={styles.noteAttachActionText}>Close</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </Modal>
       </SafeAreaView>
     );
   }
@@ -456,14 +1163,29 @@ export default function NotesScreen() {
   return (
     <SafeAreaView edges={["top"]} style={styles.container}>
       <View style={styles.header}>
-        <View style={[styles.headerSide, { width: 76 }]} />
+        <View style={[styles.headerSide, { width: 104 }]} />
         <Text style={styles.headerTitle}>Notes</Text>
         <View
           style={[
             styles.headerSide,
-            { width: 76, flexDirection: "row", gap: 14 },
+            { width: 104, flexDirection: "row", gap: 14 },
           ]}
         >
+          <Pressable
+            onPress={() => setShowArchived((v) => !v)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={
+              showArchived ? "Show active notes" : "Show archived notes"
+            }
+            accessibilityState={{ selected: showArchived }}
+          >
+            <Ionicons
+              name={showArchived ? "folder-open-outline" : "archive-outline"}
+              size={23}
+              color={showArchived ? colors.text : colors.accent}
+            />
+          </Pressable>
           <Pressable
             onPress={toggleSearch}
             hitSlop={8}
@@ -500,7 +1222,7 @@ export default function NotesScreen() {
           <Ionicons name="search" size={18} color={colors.muted} />
           <TextInput
             style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
-            placeholder="Search notes"
+            placeholder="Search title, text, tags, files…"
             placeholderTextColor={colors.muted}
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -516,9 +1238,69 @@ export default function NotesScreen() {
         </View>
       ) : null}
 
+      {visibleNotes.length > 0 || notes.length > 0 ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 20,
+            paddingBottom: 10,
+          }}
+        >
+          <Text style={styles.noteToolbarLabel}>
+            {showArchived
+              ? `Archived · ${visibleNotes.length}`
+              : `${visibleNotes.length} note${visibleNotes.length === 1 ? "" : "s"}`}
+          </Text>
+          <View style={{ flex: 1 }} />
+          {SORT_OPTIONS.map((option) => {
+            const active = sortMode === option.key;
+            return (
+              <Pressable
+                key={option.key}
+                style={[
+                  styles.noteBadge,
+                  active && { backgroundColor: colors.accent },
+                ]}
+                onPress={() => setSortMode(option.key)}
+                accessibilityRole="button"
+                accessibilityLabel={`Sort by ${option.label}`}
+                accessibilityState={{ selected: active }}
+              >
+                <Text
+                  style={[
+                    styles.noteBadgeText,
+                    active && { color: colors.onAccent },
+                  ]}
+                >
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
       {notes.length === 0 ? (
         <View style={styles.centered}>
-          <Text style={styles.stubText}>{"Let's create your first note"}</Text>
+          <Ionicons name="document-text-outline" size={56} color={colors.muted} />
+          <Text style={[styles.stubText, { marginTop: 14 }]}>
+            {"Let's create your first note"}
+          </Text>
+          <Text style={[styles.stubText, { marginTop: 6 }]}>
+            Text, checklists, photos and PDFs — all in one place.
+          </Text>
+          <Pressable
+            style={[styles.modalButton, styles.saveButton, { marginTop: 16 }]}
+            onPress={createNote}
+            accessibilityRole="button"
+            accessibilityLabel="Create your first note"
+          >
+            <Text style={[styles.modalButtonText, styles.saveButtonText]}>
+              New note
+            </Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
@@ -531,7 +1313,13 @@ export default function NotesScreen() {
           renderItem={renderNote}
           ListEmptyComponent={
             <View style={styles.centered}>
-              <Text style={styles.stubText}>No matching notes</Text>
+              <Text style={styles.stubText}>
+                {showArchived
+                  ? archivedCount === 0
+                    ? "No archived notes"
+                    : "No archived notes match"
+                  : "No matching notes"}
+              </Text>
             </View>
           }
         />
@@ -597,6 +1385,53 @@ export default function NotesScreen() {
                 <Text style={styles.noteMenuActionText}>
                   {menuNote.pinned ? "Unpin note" : "Pin note"}
                 </Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.noteMenuAction,
+                  pressed && { backgroundColor: colors.surfaceAlt },
+                ]}
+                onPress={() => void duplicateNote(menuNote.id)}
+                accessibilityRole="button"
+                accessibilityLabel="Duplicate note"
+              >
+                <Ionicons name="copy-outline" size={22} color={colors.accent} />
+                <Text style={styles.noteMenuActionText}>Duplicate note</Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.noteMenuAction,
+                  pressed && { backgroundColor: colors.surfaceAlt },
+                ]}
+                onPress={() => toggleArchived(menuNote.id)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  menuNote.archived ? "Unarchive note" : "Archive note"
+                }
+              >
+                <Ionicons
+                  name={menuNote.archived ? "archive" : "archive-outline"}
+                  size={22}
+                  color={colors.accent}
+                />
+                <Text style={styles.noteMenuActionText}>
+                  {menuNote.archived ? "Unarchive note" : "Archive note"}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.noteMenuAction,
+                  pressed && { backgroundColor: colors.surfaceAlt },
+                ]}
+                onPress={() => void shareNote(menuNote)}
+                accessibilityRole="button"
+                accessibilityLabel="Share note text"
+              >
+                <Ionicons name="share-outline" size={22} color={colors.accent} />
+                <Text style={styles.noteMenuActionText}>Share text</Text>
               </Pressable>
 
               <Pressable

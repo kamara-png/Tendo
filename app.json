@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tendo",
     "slug": "Tendo",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -34,7 +34,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "versionCode": 10101
+      "versionCode": 10200
     },
     "web": {
       "output": "static",
@@ -45,7 +45,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0f1117",
+          "backgroundColor": "#141218",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
@@ -53,10 +53,19 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#70b9ee",
           "sounds": [
             "./assets/sounds/ck_chime.wav",
             "./assets/sounds/ck_alarm.wav"
           ]
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Tendo to access your photos so you can add images to notes.",
+          "cameraPermission": "Allow Tendo to use your camera so you can take photos for notes."
         }
       ],
       [

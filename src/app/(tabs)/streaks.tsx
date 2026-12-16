@@ -17,10 +17,16 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { sizes } from "../../styles/styles";
-import { colorForIndex } from "../../lib/colors";
+import { colorForId } from "../../lib/colors";
 import { dayKey, todayKey } from "../../lib/dates";
 import { successFeedback, tapFeedback } from "../../lib/haptics";
-import { currentStreak, longestStreak } from "../../lib/streaks";
+import { currentStreak, longestStreak, streakTier } from "../../lib/streaks";
+import {
+  DEFAULT_STREAK_ICON,
+  STREAK_ICONS,
+  streakIconFor,
+  type StreakIconKey,
+} from "../../lib/streakIcons";
 import { readSettings } from "../../lib/settings";
 import {
   loadStreaks,
@@ -59,6 +65,8 @@ export default function StreaksScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [inputText, setInputText] = useState("");
+  const [selectedIcon, setSelectedIcon] =
+    useState<StreakIconKey>(DEFAULT_STREAK_ICON);
   const [menuStreakId, setMenuStreakId] = useState<string | null>(null);
 
   const weekDays = useMemo(
@@ -71,12 +79,17 @@ export default function StreaksScreen() {
   // Hero numbers, recomputed from the live streak state.
   const summary = useMemo(() => {
     const doneToday = streaks.filter((s) => s.checks.includes(today)).length;
-    const bestCurrent = streaks.reduce(
-      (max, s) => Math.max(max, currentStreak(s.checks)),
-      0,
-    );
+    let best: Streak | null = null;
+    let bestCurrent = 0;
+    for (const s of streaks) {
+      const now = currentStreak(s.checks);
+      if (now > bestCurrent) {
+        bestCurrent = now;
+        best = s;
+      }
+    }
     const totalCheckins = streaks.reduce((sum, s) => sum + s.checks.length, 0);
-    return { doneToday, bestCurrent, totalCheckins };
+    return { doneToday, bestCurrent, best, totalCheckins };
   }, [streaks, today]);
 
   // Re-read the week-start preference whenever the tab gains focus so a change
@@ -141,13 +154,15 @@ export default function StreaksScreen() {
   const openAddModal = () => {
     setEditingId(null);
     setInputText("");
+    setSelectedIcon(DEFAULT_STREAK_ICON);
     setModalVisible(true);
   };
 
-  const openEditModal = (id: string, currentName: string) => {
+  const openEditModal = (streak: Streak) => {
     setMenuStreakId(null);
-    setEditingId(id);
-    setInputText(currentName);
+    setEditingId(streak.id);
+    setInputText(streak.name);
+    setSelectedIcon(streak.icon);
     setModalVisible(true);
   };
 
@@ -157,13 +172,16 @@ export default function StreaksScreen() {
       const newStreak: Streak = {
         id: Date.now().toString(),
         name: inputText.trim(),
+        icon: selectedIcon,
         checks: [],
       };
       setStreaks((prev) => [newStreak, ...prev]);
     } else {
       setStreaks((prev) =>
         prev.map((s) =>
-          s.id === editingId ? { ...s, name: inputText.trim() } : s,
+          s.id === editingId
+            ? { ...s, name: inputText.trim(), icon: selectedIcon }
+            : s,
         ),
       );
     }
@@ -191,6 +209,34 @@ export default function StreaksScreen() {
     ]);
   };
 
+  /**
+   * Restart a streak: history cleared, count back to zero, but the streak
+   * (name + icon) stays. Always confirmed — this is as destructive as delete.
+   */
+  const restartStreak = (id: string) => {
+    const target = streaks.find((s) => s.id === id);
+    setMenuStreakId(null);
+    Alert.alert(
+      "Restart streak?",
+      target
+        ? `"${target.name}" will go back to 0 days and its check-in history will be cleared. The streak itself stays.`
+        : "This streak will go back to 0 days.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Restart",
+          style: "destructive",
+          onPress: () => {
+            void tapFeedback("medium");
+            setStreaks((prev) =>
+              prev.map((s) => (s.id === id ? { ...s, checks: [] } : s)),
+            );
+          },
+        },
+      ],
+    );
+  };
+
   const toggleCheck = (id: string) => {
     const target = streaks.find((s) => s.id === id);
     const willCheck = target ? !target.checks.includes(today) : false;
@@ -209,12 +255,15 @@ export default function StreaksScreen() {
   };
 
   const menuStreak = streaks.find((s) => s.id === menuStreakId) ?? null;
+  const previewSpec = streakIconFor(selectedIcon);
 
-  const renderStreak = ({ item, index }: { item: Streak; index: number }) => {
+  const renderStreak = ({ item }: { item: Streak; index: number }) => {
     const checkedToday = item.checks.includes(today);
-    const itemColor = colorForIndex(index, colors.palette);
+    const itemColor = colorForId(item.id, colors.palette);
+    const spec = streakIconFor(item.icon);
     const streakNow = currentStreak(item.checks);
     const bestEver = longestStreak(item.checks);
+    const tier = streakTier(streakNow);
     const doneThisWeek = weekDays.filter((d) =>
       item.checks.includes(dayKey(d)),
     ).length;
@@ -224,21 +273,32 @@ export default function StreaksScreen() {
         <View style={styles.streakCardHeader}>
           <View
             style={[styles.streakBadge, { backgroundColor: itemColor }]}
-            accessibilityLabel={`Current streak ${streakNow} days`}
+            accessibilityLabel={`${item.name}, ${spec.label}, ${streakNow} day streak`}
           >
-            <Text style={styles.streakBadgeText}>
-              {streakNow > 99 ? "99+" : streakNow}
-            </Text>
+            <Ionicons name={spec.icon} size={22} color={colors.onAccent} />
           </View>
           <View style={styles.streakTitleBlock}>
             <Text style={styles.streakTitle} numberOfLines={1}>
               {item.name}
             </Text>
             <Text style={styles.streakSubtitle} numberOfLines={1}>
-              {bestEver > 0
-                ? `Best ${bestEver} day${bestEver === 1 ? "" : "s"} · ${item.checks.length} check-in${item.checks.length === 1 ? "" : "s"}`
-                : "No check-ins yet"}
+              {streakNow > 0
+                ? `${streakNow} day${streakNow === 1 ? "" : "s"} current · Best ${bestEver} · ${item.checks.length} check-in${item.checks.length === 1 ? "" : "s"}`
+                : bestEver > 0
+                  ? `Best ${bestEver} day${bestEver === 1 ? "" : "s"} · ${item.checks.length} check-in${item.checks.length === 1 ? "" : "s"}`
+                  : "No check-ins yet"}
             </Text>
+            {streakNow > 0 ? (
+              <View style={styles.streakTierPill}>
+                <Ionicons name="ribbon-outline" size={12} color={itemColor} />
+                <Text style={styles.streakTierText}>
+                  {tier.label}
+                  {tier.daysToNext !== null
+                    ? ` · ${tier.daysToNext}d to next tier`
+                    : " · top tier"}
+                </Text>
+              </View>
+            ) : null}
           </View>
           <Pressable
             onPress={() => {
@@ -274,7 +334,7 @@ export default function StreaksScreen() {
             return (
               <Pressable
                 key={i}
-                style={styles.streakDay}
+                style={[styles.streakDay, isToday && styles.streakDayToday]}
                 onPress={() => setSelectedDay(key)}
                 disabled={isFuture}
                 hitSlop={4}
@@ -320,7 +380,7 @@ export default function StreaksScreen() {
           }
         >
           <Ionicons
-            name={checkedToday ? "flame" : "flame-outline"}
+            name={checkedToday ? spec.icon : spec.outline}
             size={sizes.icon}
             color={checkedToday ? colors.onAccent : itemColor}
           />
@@ -336,6 +396,10 @@ export default function StreaksScreen() {
       </View>
     );
   };
+
+  const bestSpec = summary.best
+    ? streakIconFor(summary.best.icon)
+    : streakIconFor(DEFAULT_STREAK_ICON);
 
   return (
     <SafeAreaView edges={["top"]} style={styles.container}>
@@ -356,7 +420,19 @@ export default function StreaksScreen() {
 
       {streaks.length === 0 ? (
         <View style={styles.centered}>
-          <Text style={styles.stubText}>No streaks yet</Text>
+          <Ionicons name="flame-outline" size={56} color={colors.muted} />
+          <Text style={[styles.stubText, { marginTop: 14 }]}>
+            No streaks yet — pick something to keep up, every day.
+          </Text>
+          <Pressable
+            style={styles.streakEmptyButton}
+            onPress={openAddModal}
+            accessibilityRole="button"
+            accessibilityLabel="Add your first streak"
+          >
+            <Ionicons name="add" size={18} color={colors.onAccent} />
+            <Text style={styles.streakEmptyButtonText}>Add a streak</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
@@ -364,27 +440,33 @@ export default function StreaksScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={[styles.listContent, { paddingBottom: bottomPad }]}
           ListHeaderComponent={
-            <View style={styles.streakSummaryRow}>
-              <View style={styles.streakSummaryCard}>
-                <Ionicons name="flame" size={16} color={colors.accent} />
-                <Text style={styles.streakSummaryValue}>
-                  {summary.bestCurrent}
-                </Text>
-                <Text style={styles.streakSummaryLabel}>Current best</Text>
+            <View style={styles.streakHero}>
+              <View style={styles.streakHeroTile}>
+                <Ionicons name={bestSpec.icon} size={34} color={colors.onAccent} />
               </View>
-              <View style={styles.streakSummaryCard}>
-                <Ionicons name="checkmark-done" size={16} color={colors.accent} />
-                <Text style={styles.streakSummaryValue}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.streakHeroValue}>
+                  {summary.bestCurrent}
+                  <Text style={styles.streakHeroLabel}>
+                    {" "}
+                    day{summary.bestCurrent === 1 ? "" : "s"}
+                  </Text>
+                </Text>
+                <Text style={styles.streakHeroLabel} numberOfLines={1}>
+                  {summary.best
+                    ? `${summary.best.name} is your longest current streak`
+                    : "Check in today to start a streak"}
+                </Text>
+              </View>
+              <View style={styles.streakHeroStats}>
+                <Text style={styles.streakHeroStatValue}>
                   {summary.doneToday}/{streaks.length}
                 </Text>
-                <Text style={styles.streakSummaryLabel}>Done today</Text>
-              </View>
-              <View style={styles.streakSummaryCard}>
-                <Ionicons name="calendar" size={16} color={colors.accent} />
-                <Text style={styles.streakSummaryValue}>
+                <Text style={styles.streakHeroStatLabel}>done today</Text>
+                <Text style={[styles.streakHeroStatValue, { marginTop: 6 }]}>
                   {summary.totalCheckins}
                 </Text>
-                <Text style={styles.streakSummaryLabel}>Check-ins</Text>
+                <Text style={styles.streakHeroStatLabel}>check-ins</Text>
               </View>
             </View>
           }
@@ -415,6 +497,40 @@ export default function StreaksScreen() {
               onChangeText={setInputText}
               autoFocus
             />
+            <Text style={styles.streakIconPickerLabel}>
+              Icon · {previewSpec.label}
+            </Text>
+            <View
+              style={styles.streakIconPicker}
+              accessibilityRole="radiogroup"
+              accessibilityLabel="Streak icon"
+            >
+              {STREAK_ICONS.map((def) => {
+                const selected = def.key === selectedIcon;
+                return (
+                  <Pressable
+                    key={def.key}
+                    style={[
+                      styles.streakIconOption,
+                      selected && styles.streakIconOptionActive,
+                    ]}
+                    onPress={() => {
+                      void tapFeedback("light");
+                      setSelectedIcon(def.key);
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`${def.label} icon`}
+                  >
+                    <Ionicons
+                      name={selected ? def.icon : def.outline}
+                      size={22}
+                      color={selected ? colors.onAccent : colors.muted}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.modalButton}
@@ -460,23 +576,31 @@ export default function StreaksScreen() {
                 });
               })()}
             </Text>
-            <View style={styles.streakWeek}>
-              {streaks.map((s) => {
-                const done = selectedDay ? s.checks.includes(selectedDay) : false;
-                return (
-                  <View key={s.id} style={styles.streakDay}>
-                    <Text style={styles.streakDayLabel} numberOfLines={1}>
-                      {s.name}
-                    </Text>
-                    <Ionicons
-                      name={done ? "ellipse" : "ellipse-outline"}
-                      size={18}
-                      color={done ? colors.accent : colors.muted}
-                    />
+            {streaks.map((s) => {
+              const done = selectedDay ? s.checks.includes(selectedDay) : false;
+              const spec = streakIconFor(s.icon);
+              const tileColor = colorForId(s.id, colors.palette);
+              return (
+                <View key={s.id} style={styles.streakDayRow}>
+                  <View
+                    style={[
+                      styles.streakDayRowTile,
+                      { backgroundColor: tileColor },
+                    ]}
+                  >
+                    <Ionicons name={spec.icon} size={18} color={colors.onAccent} />
                   </View>
-                );
-              })}
-            </View>
+                  <Text style={styles.streakDayRowName} numberOfLines={1}>
+                    {s.name}
+                  </Text>
+                  <Ionicons
+                    name={done ? "checkmark-circle" : "ellipse-outline"}
+                    size={20}
+                    color={done ? tileColor : colors.muted}
+                  />
+                </View>
+              );
+            })}
             <View style={styles.modalActions}>
               <Pressable
                 style={[styles.modalButton, styles.saveButton]}
@@ -514,7 +638,23 @@ export default function StreaksScreen() {
               <View style={styles.noteMenuHandle} />
 
               <View style={styles.noteMenuPreview}>
-                <Ionicons name="flame" size={20} color={colors.accent} />
+                <View
+                  style={[
+                    styles.streakDayRowTile,
+                    {
+                      backgroundColor: colorForId(
+                        menuStreak.id,
+                        colors.palette,
+                      ),
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={streakIconFor(menuStreak.icon).icon}
+                    size={18}
+                    color={colors.onAccent}
+                  />
+                </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.noteMenuTitle} numberOfLines={1}>
                     {menuStreak.name}
@@ -533,12 +673,29 @@ export default function StreaksScreen() {
                   styles.noteMenuAction,
                   pressed && { backgroundColor: colors.surfaceAlt },
                 ]}
-                onPress={() => openEditModal(menuStreak.id, menuStreak.name)}
+                onPress={() => openEditModal(menuStreak)}
                 accessibilityRole="button"
-                accessibilityLabel="Rename streak"
+                accessibilityLabel="Edit streak"
               >
                 <Ionicons name="create-outline" size={22} color={colors.accent} />
-                <Text style={styles.noteMenuActionText}>Rename streak</Text>
+                <Text style={styles.noteMenuActionText}>Edit streak</Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.noteMenuAction,
+                  pressed && { backgroundColor: colors.surfaceAlt },
+                ]}
+                onPress={() => restartStreak(menuStreak.id)}
+                accessibilityRole="button"
+                accessibilityLabel="Restart streak"
+              >
+                <Ionicons name="refresh-outline" size={22} color={colors.danger} />
+                <Text
+                  style={[styles.noteMenuActionText, { color: colors.danger }]}
+                >
+                  Restart streak
+                </Text>
               </Pressable>
 
               <Pressable
