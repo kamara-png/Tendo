@@ -1,5 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   AppState,
@@ -18,7 +25,9 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type StyleProp,
   type TextInputSelectionChangeEventData,
+  type ViewStyle,
 } from "react-native";
 import {
   SafeAreaView,
@@ -37,6 +46,26 @@ import {
   pickImageAttachment,
   pickPdfAttachment,
 } from "../../lib/noteAttachments";
+import {
+  BodyHistory,
+  blockStateForSelection,
+  clearInlineFormatting,
+  closeMarkAtCursor,
+  indentLines,
+  marksAt,
+  marksForSelection,
+  parseBlockLine,
+  plainInlineText,
+  shortcutAction,
+  toggleBlock,
+  toggleInlineSelection,
+  tokenizeInline,
+  transformTextChange,
+  type BlockToggleKind,
+  type InlineMark,
+  type InlineSegment,
+  type TextSelection,
+} from "../../lib/richText";
 import { readSettings } from "../../lib/settings";
 import {
   loadNotes,
@@ -56,8 +85,14 @@ const formatDate = (ts: number) =>
     minute: "2-digit",
   });
 
-/** Collapse whitespace for a single-line list preview. */
-const previewText = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Collapse whitespace and formatting markers for a single-line list preview. */
+const previewText = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => plainInlineText(parseBlockLine(line).content))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** Empty drafts (no text, no files) are never written to storage. */
 const hasContent = (note: Note) =>
@@ -93,65 +128,36 @@ const SORT_OPTIONS: { key: SortMode; label: string }[] = [
   { key: "created", label: "Created" },
 ];
 
-/** Render one markdown-ish note line for preview mode. */
-function PreviewLine({ line }: { line: string }) {
-  const { styles } = useAppTheme();
-  const bold = (text: string) => {
-    const parts = text.split(/\*\*(.+?)\*\*/g);
-    return parts.map((part, i) =>
-      i % 2 === 1 ? (
-        <Text key={i} style={{ fontWeight: "800" }}>
-          {part}
-        </Text>
-      ) : (
-        <Text key={i}>{part}</Text>
-      ),
-    );
-  };
-
-  const heading = /^(#{1,2})\s+(.*)$/.exec(line);
-  if (heading) {
-    return (
-      <Text
-        style={
-          heading[1].length === 1
-            ? styles.notePreviewHeading
-            : styles.notePreviewSubheading
-        }
-      >
-        {bold(heading[2])}
-      </Text>
-    );
-  }
-  const task = /^(\s*)[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-  if (task) {
-    const done = task[2].toLowerCase() === "x";
-    return (
-      <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-        <Text style={[styles.notePreviewCheckbox, done && { color: "#7bbfa8" }]}>
-          {done ? "☑" : "☐"}
-        </Text>
-        <Text
-          style={[
-            styles.notePreviewBullet,
-            done && { textDecorationLine: "line-through", opacity: 0.65 },
-          ]}
-        >
-          {bold(task[3])}
-        </Text>
-      </View>
-    );
-  }
-  const bullet = /^(\s*)[-*]\s+(.*)$/.exec(line);
-  if (bullet) {
-    return (
-      <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-        <Text style={styles.notePreviewBullet}>•</Text>
-        <Text style={styles.notePreviewBullet}>{bold(bullet[2])}</Text>
-      </View>
-    );
-  }
-  return <Text style={styles.notePreviewBody}>{bold(line) || " "}</Text>;
+/** One toolbar tap target; active state comes from the caller, derived from the selection. */
+function ToolbarButton(props: {
+  buttonStyle: StyleProp<ViewStyle>;
+  activeStyle: StyleProp<ViewStyle>;
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Pressable
+      style={[
+        props.buttonStyle,
+        props.active && props.activeStyle,
+        props.disabled && { opacity: 0.35 },
+      ]}
+      onPress={props.onPress}
+      disabled={props.disabled}
+      hitSlop={6}
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{
+        selected: !!props.active,
+        disabled: !!props.disabled,
+      }}
+    >
+      {props.children}
+    </Pressable>
+  );
 }
 
 export default function NotesScreen() {
@@ -174,6 +180,26 @@ export default function NotesScreen() {
   const [tagsText, setTagsText] = useState("");
   const [sel, setSel] = useState({ start: 0, end: 0 });
   const bodyRef = useRef<TextInput>(null);
+  // Toolbar state. `pendingMarks` are the formats toggled on at a bare cursor:
+  // they format whatever is typed next (see transformTextChange) and are
+  // re-derived from the text whenever the collapsed cursor actually moves.
+  const [pendingMarks, setPendingMarks] = useState<InlineMark[]>([]);
+  const pendingRef = useRef<InlineMark[]>([]);
+  const selRef = useRef<TextSelection>({ start: 0, end: 0 });
+  const [showToolbar, setShowToolbar] = useState(true);
+  const historyRef = useRef(new BodyHistory());
+  const [historyState, setHistoryState] = useState({ undo: false, redo: false });
+  const syncHistoryState = useCallback(() => {
+    setHistoryState({
+      undo: historyRef.current.canUndo,
+      redo: historyRef.current.canRedo,
+    });
+  }, []);
+
+  const setPending = useCallback((marks: InlineMark[]) => {
+    pendingRef.current = marks;
+    setPendingMarks(marks);
+  }, []);
 
   const notesRef = useRef<Note[]>([]);
   const loadedRef = useRef(false);
@@ -322,7 +348,27 @@ export default function NotesScreen() {
     setTagsText(note?.tags.join(", ") ?? "");
     setPreview(false);
     setSel({ start: 0, end: 0 });
-  }, [selectedId]);
+    selRef.current = { start: 0, end: 0 };
+    setPending([]);
+    historyRef.current.clear();
+    syncHistoryState();
+  }, [selectedId, setPending, syncHistoryState]);
+
+  // Preview lines with inline state carried across lines, so a bold run
+  // spanning an Enter renders bold on both lines.
+  const previewBlocks = useMemo(() => {
+    const body = selected?.body ?? "";
+    const blocks: { parsed: ReturnType<typeof parseBlockLine>; segments: InlineSegment[] }[] =
+      [];
+    let carry: InlineMark[] = [];
+    for (const line of body.split("\n")) {
+      const parsed = parseBlockLine(line);
+      const { segments, endMarks } = tokenizeInline(parsed.content, carry);
+      carry = endMarks;
+      blocks.push({ parsed, segments });
+    }
+    return blocks;
+  }, [selected?.body]);
 
   const visibleNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -429,51 +475,229 @@ export default function NotesScreen() {
     if (tags.join(",") !== selected.tags.join(",")) updateSelected({ tags });
   };
 
-  // --- Editor toolbar insertions -------------------------------------------
-  const applyToSelection = useCallback(
-    (build: (chosen: string) => { text: string; cursorOffset: number }) => {
+  // --- Editor toolbar --------------------------------------------------------
+  // Focus handling: Pressable taps can blur the body input on some platforms,
+  // so every toolbar action ends by refocusing it and restoring the exact
+  // selection (the web equivalent of preventing default on mousedown). Text
+  // and selection only ever change through commitBody, which also records
+  // undo history *before* the edit lands.
+  const focusAndRestoreSelection = useCallback((selection: TextSelection) => {
+    selRef.current = selection;
+    setSel(selection);
+    requestAnimationFrame(() => {
+      bodyRef.current?.focus();
+      bodyRef.current?.setSelection?.(selection.start, selection.end);
+    });
+  }, []);
+
+  const commitBody = useCallback(
+    (
+      nextBody: string,
+      selection: TextSelection,
+      mode: "push" | "coalesce" | "none",
+      opts?: { focus?: boolean },
+    ) => {
       if (!selectedId) return;
       const current = notesRef.current.find((n) => n.id === selectedId);
       if (!current) return;
-      const body = current.body;
-      const { start, end } = sel;
-      const chosen = body.slice(start, end);
-      const { text, cursorOffset } = build(chosen || "text");
-      const next =
-        body.slice(0, start) + text + body.slice(end);
+      if (mode !== "none") {
+        const pushed = historyRef.current.push(
+          { body: current.body, selection: { ...selRef.current } },
+          Date.now(),
+          mode === "coalesce",
+        );
+        if (pushed) syncHistoryState();
+      }
       markDirty();
       setNotes((prev) =>
         prev.map((n) =>
           n.id === selectedId
-            ? { ...n, body: next, updatedAt: Date.now() }
+            ? { ...n, body: nextBody, updatedAt: Date.now() }
             : n,
         ),
       );
-      const pos = start + cursorOffset;
-      requestAnimationFrame(() => {
-        bodyRef.current?.focus();
-        bodyRef.current?.setSelection?.(pos, pos);
-        setSel({ start: pos, end: pos });
-      });
+      selRef.current = selection;
+      setSel(selection);
+      if (opts?.focus !== false) focusAndRestoreSelection(selection);
     },
-    [markDirty, selectedId, sel],
+    [markDirty, selectedId, focusAndRestoreSelection, syncHistoryState],
   );
 
-  const insertWrapped = (before: string, after: string) =>
-    applyToSelection((chosen) => ({
-      text: `${before}${chosen}${after}`,
-      cursorOffset: before.length + chosen.length,
-    }));
+  // One tap, Keep-style: a selection toggles immediately; a bare cursor
+  // toggles a pending mark for upcoming typing (stays on across Enter until
+  // tapped off, when closeMarkAtCursor stops following text falling back
+  // inside the old markers).
+  const toggleInlineMark = useCallback(
+    (mark: InlineMark) => {
+      if (!selectedId) return;
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (!current) return;
+      const s = selRef.current;
+      if (s.start !== s.end) {
+        const result = toggleInlineSelection(current.body, s, mark);
+        commitBody(result.text, result.selection, "push");
+        return;
+      }
+      const activeNow = new Set<InlineMark>([
+        ...pendingRef.current,
+        ...marksAt(current.body, s.start),
+      ]);
+      if (activeNow.has(mark)) {
+        setPending(pendingRef.current.filter((m) => m !== mark));
+        const closed = closeMarkAtCursor(current.body, s.start, mark);
+        if (closed.text !== current.body) {
+          commitBody(
+            closed.text,
+            { start: closed.cursor, end: closed.cursor },
+            "push",
+          );
+        } else {
+          focusAndRestoreSelection({ start: closed.cursor, end: closed.cursor });
+        }
+      } else {
+        setPending(
+          [...pendingRef.current, mark].filter(
+            (m, i, arr) => arr.indexOf(m) === i,
+          ),
+        );
+        focusAndRestoreSelection(s);
+      }
+    },
+    [commitBody, focusAndRestoreSelection, selectedId, setPending],
+  );
 
-  const insertLinePrefix = (prefix: string) =>
-    applyToSelection((chosen) => ({
-      text: `${prefix}${chosen}`,
-      cursorOffset: prefix.length + (chosen === "text" ? 0 : chosen.length),
-    }));
+  const applyBlockToggle = useCallback(
+    (kind: BlockToggleKind) => {
+      if (!selectedId) return;
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (!current) return;
+      const result = toggleBlock(current.body, selRef.current, kind);
+      commitBody(result.text, result.selection, "push");
+    },
+    [commitBody, selectedId],
+  );
 
-  const onSelectionChange = (e: { nativeEvent: TextInputSelectionChangeEventData }) => {
-    setSel(e.nativeEvent.selection);
+  const applyIndent = useCallback(
+    (dir: 1 | -1) => {
+      if (!selectedId) return;
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (!current) return;
+      const result = indentLines(current.body, selRef.current, dir);
+      if (result.text !== current.body)
+        commitBody(result.text, result.selection, "push");
+      else focusAndRestoreSelection(selRef.current);
+    },
+    [commitBody, focusAndRestoreSelection, selectedId],
+  );
+
+  const clearFormatting = useCallback(() => {
+    if (!selectedId) return;
+    const current = notesRef.current.find((n) => n.id === selectedId);
+    if (!current) return;
+    const s = selRef.current;
+    if (s.start === s.end) {
+      // Nothing selected: clearing just drops pending marks for the next keystrokes.
+      setPending([]);
+      focusAndRestoreSelection(s);
+      return;
+    }
+    const result = clearInlineFormatting(current.body, s);
+    commitBody(result.text, result.selection, "push");
+  }, [commitBody, focusAndRestoreSelection, selectedId, setPending]);
+
+  const applyUndo = useCallback(() => {
+    if (!selectedId) return;
+    const current = notesRef.current.find((n) => n.id === selectedId);
+    if (!current) return;
+    const target = historyRef.current.undo({
+      body: current.body,
+      selection: { ...selRef.current },
+    });
+    if (!target) return;
+    syncHistoryState();
+    commitBody(target.body, target.selection, "none");
+  }, [commitBody, selectedId, syncHistoryState]);
+
+  const applyRedo = useCallback(() => {
+    if (!selectedId) return;
+    const current = notesRef.current.find((n) => n.id === selectedId);
+    if (!current) return;
+    const target = historyRef.current.redo({
+      body: current.body,
+      selection: { ...selRef.current },
+    });
+    if (!target) return;
+    syncHistoryState();
+    commitBody(target.body, target.selection, "none");
+  }, [commitBody, selectedId, syncHistoryState]);
+
+  // Typing pipeline: list continuation/exit, Backspace-at-item-start, Tab and
+  // pending-mark wrapping all live in transformTextChange. The native cursor
+  // is only restored when the pipeline actually rewrote the raw text, so
+  // normal typing (and IME composition) is left untouched.
+  const onBodyChange = useCallback(
+    (nextRaw: string) => {
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (!current) return;
+      const result = transformTextChange(
+        current.body,
+        nextRaw,
+        selRef.current,
+        pendingRef.current,
+      );
+      commitBody(
+        result.text,
+        { start: result.cursor, end: result.cursor },
+        "coalesce",
+        { focus: result.text !== nextRaw },
+      );
+    },
+    [commitBody, selectedId],
+  );
+
+  const onSelectionChange = (e: {
+    nativeEvent: TextInputSelectionChangeEventData;
+  }) => {
+    const next = e.nativeEvent.selection;
+    const prev = selRef.current;
+    selRef.current = next;
+    setSel(next);
+    // A moved bare cursor re-derives pending marks from the text there, so
+    // tapping into plain text turns Bold off. Programmatic restores to the
+    // same position are ignored, keeping a just-toggled pending mark alive.
+    if (
+      next.start === next.end &&
+      (next.start !== prev.start || next.end !== prev.end)
+    ) {
+      const current = notesRef.current.find((n) => n.id === selectedId);
+      if (current) setPending(marksAt(current.body, next.start));
+    }
   };
+
+  // Desktop web shortcuts: Ctrl/Cmd+B, I, U, Z, Shift+Z.
+  const onBodyKeyPress =
+    Platform.OS === "web"
+      ? (e: {
+          nativeEvent: {
+            key: string;
+            metaKey?: boolean;
+            ctrlKey?: boolean;
+            shiftKey?: boolean;
+            preventDefault?: () => void;
+          };
+        }) => {
+          const action = shortcutAction(e.nativeEvent.key, {
+            metaKey: !!e.nativeEvent.metaKey,
+            ctrlKey: !!e.nativeEvent.ctrlKey,
+            shiftKey: !!e.nativeEvent.shiftKey,
+          });
+          if (!action) return;
+          e.nativeEvent.preventDefault?.();
+          if (action === "undo") applyUndo();
+          else if (action === "redo") applyRedo();
+          else toggleInlineMark(action);
+        }
+      : undefined;
 
   // --- Attachments ----------------------------------------------------------
   const addPdf = async () => {
@@ -551,10 +775,16 @@ export default function NotesScreen() {
 
   const insertExtractedText = (attachment: NoteAttachment) => {
     if (!selected || !attachment.extractedText) return;
-    const separator = selected.body.trim() ? "\n\n" : "";
-    updateSelected({
-      body: `${selected.body}${separator}— from ${attachment.fileName} —\n${attachment.extractedText}`,
-    });
+    const current = notesRef.current.find((n) => n.id === selected.id);
+    if (!current) return;
+    const separator = current.body.trim() ? "\n\n" : "";
+    const nextBody = `${current.body}${separator}— from ${attachment.fileName} —\n${attachment.extractedText}`;
+    commitBody(
+      nextBody,
+      { start: nextBody.length, end: nextBody.length },
+      "push",
+      { focus: false },
+    );
     void successFeedback();
   };
 
@@ -750,6 +980,140 @@ export default function NotesScreen() {
 
   if (selected) {
     const attachments = selected.attachments ?? [];
+    // Button active states are derived from the text + selection on every
+    // render (plus pending marks at a bare cursor), never hand-kept flags.
+    const hasSelection = sel.start !== sel.end;
+    const activeMarks = new Set<InlineMark>(
+      hasSelection
+        ? marksForSelection(selected.body, sel)
+        : [...pendingMarks, ...marksAt(selected.body, sel.start)],
+    );
+    const blockState = blockStateForSelection(selected.body, sel);
+    const markColor = (active: boolean) =>
+      active ? colors.onAccent : colors.text;
+
+    const renderInlineSegments = (
+      segments: InlineSegment[],
+      opts?: { done?: boolean },
+    ) =>
+      segments.map((segment, i) => {
+        let inner: ReactNode = segment.text;
+        if (segment.marks.includes("strike") || opts?.done) {
+          inner = (
+            <Text style={{ textDecorationLine: "line-through" }}>{inner}</Text>
+          );
+        }
+        if (segment.marks.includes("underline")) {
+          inner = (
+            <Text style={{ textDecorationLine: "underline" }}>{inner}</Text>
+          );
+        }
+        return (
+          <Text
+            key={i}
+            style={{
+              ...(segment.marks.includes("bold") ? { fontWeight: "800" } : {}),
+              ...(segment.marks.includes("italic")
+                ? { fontStyle: "italic" }
+                : {}),
+            }}
+          >
+            {inner}
+          </Text>
+        );
+      });
+
+    const renderPreviewBlock = (
+      block: (typeof previewBlocks)[number],
+      i: number,
+    ) => {
+      const { parsed, segments } = block;
+      const indentStyle = {
+        marginLeft: Math.floor(parsed.indent.length / 2) * 18,
+      };
+      if (parsed.kind === "heading") {
+        return (
+          <Text
+            key={i}
+            style={[
+              parsed.level === 1
+                ? styles.notePreviewHeading
+                : styles.notePreviewSubheading,
+              indentStyle,
+            ]}
+          >
+            {renderInlineSegments(segments)}
+          </Text>
+        );
+      }
+      if (parsed.kind === "task") {
+        return (
+          <View
+            key={i}
+            style={[
+              { flexDirection: "row", alignItems: "flex-start" },
+              indentStyle,
+            ]}
+          >
+            <Text
+              style={[
+                styles.notePreviewCheckbox,
+                parsed.checked && { color: "#7bbfa8" },
+              ]}
+            >
+              {parsed.checked ? "☑" : "☐"}
+            </Text>
+            <Text
+              style={[
+                styles.notePreviewBullet,
+                parsed.checked && { opacity: 0.65 },
+              ]}
+            >
+              {renderInlineSegments(segments, { done: parsed.checked })}
+            </Text>
+          </View>
+        );
+      }
+      if (parsed.kind === "bullet") {
+        return (
+          <View
+            key={i}
+            style={[
+              { flexDirection: "row", alignItems: "flex-start" },
+              indentStyle,
+            ]}
+          >
+            <Text style={styles.notePreviewBullet}>•</Text>
+            <Text style={styles.notePreviewBullet}>
+              {renderInlineSegments(segments)}
+            </Text>
+          </View>
+        );
+      }
+      if (parsed.kind === "numbered") {
+        return (
+          <View
+            key={i}
+            style={[
+              { flexDirection: "row", alignItems: "flex-start" },
+              indentStyle,
+            ]}
+          >
+            <Text style={styles.notePreviewBullet}>{parsed.number}.</Text>
+            <Text style={styles.notePreviewBullet}>
+              {renderInlineSegments(segments)}
+            </Text>
+          </View>
+        );
+      }
+      return (
+        <Text key={i} style={[styles.notePreviewBody, indentStyle]}>
+          {renderInlineSegments(segments)}
+          {parsed.content === "" ? " " : null}
+        </Text>
+      );
+    };
+
     return (
       <SafeAreaView edges={["top"]} style={styles.container}>
         <KeyboardAvoidingView
@@ -865,116 +1229,265 @@ export default function NotesScreen() {
             </View>
             <View style={styles.noteEditorDivider} />
 
-            <View style={styles.noteToolbar}>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => insertWrapped("**", "**")}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Bold"
+            {showToolbar ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.noteToolbar}
+                contentContainerStyle={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                }}
               >
-                <Text
-                  style={{
-                    color: colors.text,
-                    fontFamily: "Inter_700Bold",
-                    fontSize: 16,
-                  }}
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Bold"
+                  active={activeMarks.has("bold")}
+                  onPress={() => toggleInlineMark("bold")}
                 >
-                  B
-                </Text>
-              </Pressable>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => insertWrapped("*", "*")}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Italic"
-              >
-                <Text
-                  style={{
-                    color: colors.text,
-                    fontFamily: "Inter_400Regular",
-                    fontStyle: "italic",
-                    fontSize: 16,
-                  }}
+                  <Text
+                      style={{
+                        color: markColor(activeMarks.has("bold")),
+                        fontFamily: "Inter_700Bold",
+                        fontSize: 16,
+                      }}
+                    >
+                      B
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Italic"
+                  active={activeMarks.has("italic")}
+                  onPress={() => toggleInlineMark("italic")}
                 >
-                  I
-                </Text>
-              </Pressable>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => insertLinePrefix("## ")}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Heading"
-              >
-                <Text
-                  style={{
-                    color: colors.text,
-                    fontFamily: "Inter_700Bold",
-                    fontSize: 14,
-                  }}
+                  <Text
+                      style={{
+                        color: markColor(activeMarks.has("italic")),
+                        fontFamily: "Inter_400Regular",
+                        fontStyle: "italic",
+                        fontSize: 16,
+                      }}
+                    >
+                      I
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Underline"
+                  active={activeMarks.has("underline")}
+                  onPress={() => toggleInlineMark("underline")}
                 >
-                  H2
-                </Text>
-              </Pressable>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => insertLinePrefix("- [ ] ")}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Checklist item"
-              >
-                <Ionicons name="checkbox-outline" size={20} color={colors.text} />
-              </Pressable>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => insertLinePrefix("- ")}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Bullet list"
-              >
-                <Ionicons name="list-outline" size={20} color={colors.text} />
-              </Pressable>
-              <View style={styles.noteToolbarSpacer} />
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={promptAddImage}
-                disabled={attaching}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Add image"
-              >
-                <Ionicons name="image-outline" size={20} color={colors.accent} />
-              </Pressable>
-              <Pressable
-                style={styles.noteToolbarButton}
-                onPress={() => void addPdf()}
-                disabled={attaching}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel="Import PDF"
-              >
-                <Ionicons name="document-attach-outline" size={20} color={colors.accent} />
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.noteToolbarButton,
-                  preview && styles.noteToolbarButtonActive,
-                ]}
-                onPress={() => setPreview((v) => !v)}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel={preview ? "Back to editing" : "Preview note"}
-                accessibilityState={{ selected: preview }}
-              >
-                <Ionicons
-                  name={preview ? "create-outline" : "eye-outline"}
-                  size={20}
-                  color={preview ? colors.onAccent : colors.text}
-                />
-              </Pressable>
-            </View>
+                  <Text
+                      style={{
+                        color: markColor(activeMarks.has("underline")),
+                        fontFamily: "Inter_400Regular",
+                        textDecorationLine: "underline",
+                        fontSize: 16,
+                      }}
+                    >
+                      U
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Strikethrough"
+                  active={activeMarks.has("strike")}
+                  onPress={() => toggleInlineMark("strike")}
+                >
+                  <Text
+                      style={{
+                        color: markColor(activeMarks.has("strike")),
+                        fontFamily: "Inter_400Regular",
+                        textDecorationLine: "line-through",
+                        fontSize: 16,
+                      }}
+                    >
+                      S
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Heading"
+                  active={blockState.headingLevel === 1}
+                  onPress={() => applyBlockToggle("heading1")}
+                >
+                  <Text
+                      style={{
+                        color: markColor(blockState.headingLevel === 1),
+                        fontFamily: "Inter_700Bold",
+                        fontSize: 14,
+                      }}
+                    >
+                      H1
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Subheading"
+                  active={blockState.headingLevel === 2}
+                  onPress={() => applyBlockToggle("heading2")}
+                >
+                  <Text
+                      style={{
+                        color: markColor(blockState.headingLevel === 2),
+                        fontFamily: "Inter_700Bold",
+                        fontSize: 14,
+                      }}
+                    >
+                      H2
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Bullet list"
+                  active={blockState.bullet}
+                  onPress={() => applyBlockToggle("bullet")}
+                >
+                  <Ionicons
+                      name="list-outline"
+                      size={20}
+                      color={markColor(blockState.bullet)}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Numbered list"
+                  active={blockState.numbered}
+                  onPress={() => applyBlockToggle("numbered")}
+                >
+                  <Text
+                      style={{
+                        color: markColor(blockState.numbered),
+                        fontFamily: "Inter_600SemiBold",
+                        fontSize: 14,
+                      }}
+                    >
+                      1.
+                    </Text>
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Checklist item"
+                  active={blockState.checklist}
+                  onPress={() => applyBlockToggle("checklist")}
+                >
+                  <Ionicons
+                      name="checkbox-outline"
+                      size={20}
+                      color={markColor(blockState.checklist)}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Indent"
+                  onPress={() => applyIndent(1)}
+                >
+                  <Ionicons
+                      name="chevron-forward-outline"
+                      size={20}
+                      color={colors.text}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Outdent"
+                  onPress={() => applyIndent(-1)}
+                >
+                  <Ionicons
+                      name="chevron-back-outline"
+                      size={20}
+                      color={colors.text}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Clear formatting"
+                  onPress={clearFormatting}
+                >
+                  <Ionicons
+                      name="backspace-outline"
+                      size={20}
+                      color={colors.text}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Undo"
+                  disabled={!historyState.undo}
+                  onPress={applyUndo}
+                >
+                  <Ionicons
+                      name="arrow-undo-outline"
+                      size={20}
+                      color={colors.text}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Redo"
+                  disabled={!historyState.redo}
+                  onPress={applyRedo}
+                >
+                  <Ionicons
+                      name="arrow-redo-outline"
+                      size={20}
+                      color={colors.text}
+                    />
+                </ToolbarButton>
+                <View style={{ width: 8 }} />
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Add image"
+                  disabled={attaching}
+                  onPress={promptAddImage}
+                >
+                  <Ionicons name="image-outline" size={20} color={colors.accent} />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label="Import PDF"
+                  disabled={attaching}
+                  onPress={() => void addPdf()}
+                >
+                  <Ionicons
+                      name="document-attach-outline"
+                      size={20}
+                      color={colors.accent}
+                    />
+                </ToolbarButton>
+                <ToolbarButton
+                  buttonStyle={styles.noteToolbarButton}
+                  activeStyle={styles.noteToolbarButtonActive}
+                  label={preview ? "Back to editing" : "Preview note"}
+                  active={preview}
+                  onPress={() => setPreview((v) => !v)}
+                >
+                  <Ionicons
+                      name={preview ? "create-outline" : "eye-outline"}
+                      size={20}
+                      color={markColor(preview)}
+                    />
+                </ToolbarButton>
+              </ScrollView>
+            ) : null}
 
             {preview ? (
               <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
@@ -983,9 +1496,7 @@ export default function NotesScreen() {
                     Nothing to preview yet.
                   </Text>
                 ) : (
-                  selected.body.split("\n").map((line, i) => (
-                    <PreviewLine key={i} line={line} />
-                  ))
+                  previewBlocks.map((block, i) => renderPreviewBlock(block, i))
                 )}
               </ScrollView>
             ) : (
@@ -995,8 +1506,9 @@ export default function NotesScreen() {
                 placeholder="Start writing... (# heading, - [ ] checklist, **bold**)"
                 placeholderTextColor={colors.muted}
                 value={selected.body}
-                onChangeText={(body) => updateSelected({ body })}
+                onChangeText={onBodyChange}
                 onSelectionChange={onSelectionChange}
+                onKeyPress={onBodyKeyPress}
                 multiline
                 textAlignVertical="top"
               />
@@ -1090,6 +1602,29 @@ export default function NotesScreen() {
                 {wordCount(selected.body)} words · {selected.body.length} chars
                 {attaching ? " · adding file…" : ""}
               </Text>
+              <Pressable
+                style={[
+                  styles.noteToolbarButton,
+                  showToolbar && styles.noteToolbarButtonActive,
+                ]}
+                onPress={() => setShowToolbar((v) => !v)}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showToolbar ? "Hide formatting toolbar" : "Show formatting toolbar"
+                }
+                accessibilityState={{ selected: showToolbar }}
+              >
+                <Text
+                  style={{
+                    color: showToolbar ? colors.onAccent : colors.text,
+                    fontFamily: "Inter_700Bold",
+                    fontSize: 16,
+                  }}
+                >
+                  Aa
+                </Text>
+              </Pressable>
               <Text style={styles.noteEditorMetaText}>
                 Edited {formatDate(selected.updatedAt)}
               </Text>

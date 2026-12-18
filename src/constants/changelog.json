@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.3.0",
+    "publishedAt": "2026-12-18T00:00:00Z",
+    "added": [
+      "Note toolbar reworked Google Keep-style: bold, italic, underline and strikethrough toggle with one tap — on a selection it applies immediately, at a bare cursor it stays on for everything you type next (including after Enter) until tapped off, and buttons highlight to match where your cursor is",
+      "Headings and subheadings, numbered lists that renumber themselves, indent/outdent for sub-items, and clear formatting in the note toolbar, which now scrolls sideways and can be shown or hidden with the Aa button in the editor footer",
+      "Undo and redo in the note editor, covering formatting changes as well as typing"
+    ],
+    "changed": [
+      "Lists in the editor now behave like Google Keep: Enter continues the list, Enter on a blank item ends it, Backspace at the start of an item removes the marker, and tapping the active list button converts the lines back to plain text",
+      "Reading preview now renders italic, underline, strikethrough, numbered lists and nested items, and keeps formatting that spans lines"
+    ],
+    "fixed": [
+      "Note formatting buttons no longer lose your place: tapping one keeps the keyboard open and restores the cursor/selection exactly where it was"
+    ]
+  },
+  {
     "version": "1.2.0",
     "publishedAt": "2026-12-16T00:00:00Z",
     "added": [
