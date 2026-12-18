@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import {
   useCallback,
   useEffect,
@@ -29,6 +30,7 @@ import {
   type TextInputSelectionChangeEventData,
   type ViewStyle,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   SafeAreaView,
   useSafeAreaInsets,
@@ -70,6 +72,7 @@ import { readSettings } from "../../lib/settings";
 import {
   loadNotes,
   saveNotes,
+  STORAGE_KEYS,
   subscribeStorageChanges,
   type Note,
   type NoteAttachment,
@@ -162,15 +165,16 @@ function ToolbarButton(props: {
 
 export default function NotesScreen() {
   const { colors, styles } = useAppTheme();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const bottomPad = insets.bottom + sizes.tabBarHeight + 24;
   const [notes, setNotes] = useState<Note[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [menuNoteId, setMenuNoteId] = useState<string | null>(null);
-  const [searchVisible, setSearchVisible] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
+  const [layout, setLayout] = useState<"list" | "grid">("list");
   const [sortMode, setSortMode] = useState<SortMode>("updated");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
@@ -317,12 +321,35 @@ export default function NotesScreen() {
         return [...prev, ...stored.filter((n) => !ids.has(n.id))];
       });
       setLoaded(true);
+      void AsyncStorage.getItem(STORAGE_KEYS.openNoteId)
+        .then((id) => {
+          if (id && stored.some((note) => note.id === id && !note.deleted)) {
+            setSelectedId(id);
+          }
+          if (id) return AsyncStorage.removeItem(STORAGE_KEYS.openNoteId);
+        })
+        .catch((error) => console.error("Failed to open search result", error));
     };
     void loadNotesFromStorage();
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    void AsyncStorage.getItem(STORAGE_KEYS.notesLayout)
+      .then((value) => {
+        if (value === "grid" || value === "list") setLayout(value);
+      })
+      .catch((error) => console.error("Failed to load notes layout", error));
+  }, []);
+
+  const setNotesLayout = (next: "grid" | "list") => {
+    setLayout(next);
+    void AsyncStorage.setItem(STORAGE_KEYS.notesLayout, next).catch((error) =>
+      console.error("Failed to save notes layout", error),
+    );
+  };
 
   // Reload when Settings clears or imports data so stale notes can't resurrect.
   useEffect(
@@ -371,19 +398,11 @@ export default function NotesScreen() {
   }, [selected?.body]);
 
   const visibleNotes = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     const filtered = notes.filter((n) => {
       if (!hasContent(n)) return false;
-      if (showArchived ? !n.archived : n.archived) return false;
-      if (!q) return true;
-      const haystacks = [
-        n.title,
-        n.body,
-        ...n.tags,
-        ...(n.attachments?.map((a) => `${a.fileName} ${a.extractedText ?? ""}`) ??
-          []),
-      ];
-      return haystacks.some((h) => h.toLowerCase().includes(q));
+      if (showTrash ? !n.deleted : n.deleted) return false;
+      if (!showTrash && (showArchived ? !n.archived : n.archived)) return false;
+      return true;
     });
     return filtered.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -395,14 +414,9 @@ export default function NotesScreen() {
       if (sortMode === "created") return b.createdAt - a.createdAt;
       return b.updatedAt - a.updatedAt;
     });
-  }, [notes, searchQuery, showArchived, sortMode]);
+  }, [notes, showArchived, showTrash, sortMode]);
 
   const archivedCount = notes.filter((n) => n.archived && hasContent(n)).length;
-
-  const toggleSearch = () => {
-    if (searchVisible) setSearchQuery("");
-    setSearchVisible((v) => !v);
-  };
 
   const selectNote = (id: string | null) => {
     setSelectedId(id);
@@ -447,6 +461,14 @@ export default function NotesScreen() {
       tags: [],
       archived: false,
       attachments: [],
+      type: "text",
+      checklistItems: [],
+      backgroundColor: "default",
+      labels: [],
+      deleted: false,
+      deletedAt: null,
+      sortOrder: now,
+      reminder: null,
     };
     // Don't mark a blank draft dirty: adding a note alone must not write
     // anything to storage.
@@ -863,25 +885,60 @@ export default function NotesScreen() {
 
   const removeNote = (id: string) => {
     const note = notesRef.current.find((n) => n.id === id);
+    if (!note) return;
     markDirty();
-    const next = notesRef.current.filter((n) => n.id !== id);
+    const now = Date.now();
+    const isPermanent = note.deleted;
+    const next = isPermanent
+      ? notesRef.current.filter((n) => n.id !== id)
+      : notesRef.current.map((n) =>
+          n.id === id
+            ? { ...n, deleted: true, deletedAt: now, archived: false, updatedAt: now }
+            : n,
+        );
     notesRef.current = next;
     setNotes(next);
-    if (note) void deleteNoteFiles(note);
+    if (isPermanent) void deleteNoteFiles(note);
+    void flushSave();
+  };
+
+  const restoreNote = (id: string) => {
+    const now = Date.now();
+    markDirty();
+    const next = notesRef.current.map((n) =>
+      n.id === id
+        ? { ...n, deleted: false, deletedAt: null, archived: false, updatedAt: now }
+        : n,
+    );
+    notesRef.current = next;
+    setNotes(next);
+    closeNoteMenu();
     void flushSave();
   };
 
   const deleteNote = async (id: string) => {
     closeNoteMenu();
     const { confirmDelete } = await readSettings();
+    const target = notesRef.current.find((n) => n.id === id);
+    const permanent = target?.deleted === true;
     if (!confirmDelete) {
       removeNote(id);
       return;
     }
-    Alert.alert("Delete note?", "This note will be removed.", [
+    Alert.alert(
+      permanent ? "Permanently delete note?" : "Move note to Trash?",
+      permanent
+        ? "This cannot be undone."
+        : "You can restore it from Trash.",
+      [
       { text: "Cancel", style: "cancel" },
-      { text: "Delete", style: "destructive", onPress: () => removeNote(id) },
-    ]);
+      {
+        text: permanent ? "Delete permanently" : "Move to Trash",
+        style: "destructive",
+        onPress: () => removeNote(id),
+      },
+      ],
+    );
   };
 
   const renderNote = ({ item }: { item: Note; index: number }) => {
@@ -891,6 +948,7 @@ export default function NotesScreen() {
     const images = item.attachments?.filter((a) => a.kind === "image") ?? [];
     return (
       <TouchableOpacity
+        style={layout === "grid" ? { flex: 1 } : undefined}
         onPress={() => selectNote(item.id)}
         onLongPress={() => openNoteMenu(item.id)}
         delayLongPress={450}
@@ -1698,16 +1756,19 @@ export default function NotesScreen() {
   return (
     <SafeAreaView edges={["top"]} style={styles.container}>
       <View style={styles.header}>
-        <View style={[styles.headerSide, { width: 104 }]} />
+        <View style={[styles.headerSide, { width: 140 }]} />
         <Text style={styles.headerTitle}>Notes</Text>
         <View
           style={[
             styles.headerSide,
-            { width: 104, flexDirection: "row", gap: 14 },
+            { width: 140, flexDirection: "row", gap: 10 },
           ]}
         >
           <Pressable
-            onPress={() => setShowArchived((v) => !v)}
+            onPress={() => {
+              setShowArchived((v) => !v);
+              setShowTrash(false);
+            }}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={
@@ -1722,13 +1783,29 @@ export default function NotesScreen() {
             />
           </Pressable>
           <Pressable
-            onPress={toggleSearch}
+            onPress={() => {
+              setShowTrash((value) => !value);
+              setShowArchived(false);
+            }}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel="Search notes"
+            accessibilityLabel={showTrash ? "Show active notes" : "Show trash"}
+            accessibilityState={{ selected: showTrash }}
           >
             <Ionicons
-              name={searchVisible ? "close" : "search"}
+              name={showTrash ? "folder-open-outline" : "trash-outline"}
+              size={23}
+              color={showTrash ? colors.text : colors.accent}
+            />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push("/unified-search")}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Unified search"
+          >
+            <Ionicons
+              name="search"
               size={24}
               color={colors.accent}
             />
@@ -1744,35 +1821,6 @@ export default function NotesScreen() {
         </View>
       </View>
 
-      {searchVisible ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingHorizontal: 20,
-            paddingBottom: 12,
-          }}
-        >
-          <Ionicons name="search" size={18} color={colors.muted} />
-          <TextInput
-            style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
-            placeholder="Search title, text, tags, files…"
-            placeholderTextColor={colors.muted}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            autoFocus
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {searchQuery ? (
-            <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
-              <Ionicons name="close-circle" size={20} color={colors.muted} />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-
       {visibleNotes.length > 0 || notes.length > 0 ? (
         <View
           style={{
@@ -1784,11 +1832,25 @@ export default function NotesScreen() {
           }}
         >
           <Text style={styles.noteToolbarLabel}>
-            {showArchived
+            {showTrash
+              ? `Trash · ${visibleNotes.length}`
+              : showArchived
               ? `Archived · ${visibleNotes.length}`
               : `${visibleNotes.length} note${visibleNotes.length === 1 ? "" : "s"}`}
           </Text>
           <View style={{ flex: 1 }} />
+          <Pressable
+            style={styles.noteBadge}
+            onPress={() => setNotesLayout(layout === "grid" ? "list" : "grid")}
+            accessibilityRole="button"
+            accessibilityLabel={layout === "grid" ? "Use list layout" : "Use grid layout"}
+          >
+            <Ionicons
+              name={layout === "grid" ? "list-outline" : "grid-outline"}
+              size={16}
+              color={colors.accent}
+            />
+          </Pressable>
           {SORT_OPTIONS.map((option) => {
             const active = sortMode === option.key;
             return (
@@ -1839,8 +1901,15 @@ export default function NotesScreen() {
         </View>
       ) : (
         <FlatList
+          key={layout}
           data={visibleNotes}
           keyExtractor={(item) => item.id}
+          numColumns={layout === "grid" ? 2 : 1}
+          columnWrapperStyle={
+            layout === "grid"
+              ? { gap: 10, paddingHorizontal: 20 }
+              : undefined
+          }
           contentContainerStyle={[
             styles.noteListContent,
             { paddingBottom: bottomPad },
@@ -1849,7 +1918,9 @@ export default function NotesScreen() {
           ListEmptyComponent={
             <View style={styles.centered}>
               <Text style={styles.stubText}>
-                {showArchived
+                {showTrash
+                  ? "Trash is empty"
+                  : showArchived
                   ? archivedCount === 0
                     ? "No archived notes"
                     : "No archived notes match"
@@ -1956,6 +2027,21 @@ export default function NotesScreen() {
                 </Text>
               </Pressable>
 
+              {menuNote.deleted ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.noteMenuAction,
+                    pressed && { backgroundColor: colors.surfaceAlt },
+                  ]}
+                  onPress={() => restoreNote(menuNote.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Restore note"
+                >
+                  <Ionicons name="refresh-outline" size={22} color={colors.accent} />
+                  <Text style={styles.noteMenuActionText}>Restore note</Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 style={({ pressed }) => [
                   styles.noteMenuAction,
@@ -1976,7 +2062,9 @@ export default function NotesScreen() {
                 ]}
                 onPress={() => void deleteNote(menuNote.id)}
                 accessibilityRole="button"
-                accessibilityLabel="Delete note"
+                accessibilityLabel={
+                  menuNote.deleted ? "Delete note permanently" : "Move note to Trash"
+                }
               >
                 <Ionicons
                   name="trash-outline"
@@ -1986,7 +2074,7 @@ export default function NotesScreen() {
                 <Text
                   style={[styles.noteMenuActionText, { color: colors.danger }]}
                 >
-                  Delete note
+                  {menuNote.deleted ? "Delete permanently" : "Move to Trash"}
                 </Text>
               </Pressable>
 

@@ -50,6 +50,10 @@ describe("note migration", () => {
     expect(notes[0].tags).toEqual([]);
     expect(notes[0].archived).toBe(false);
     expect(notes[0].attachments).toEqual([]);
+    expect(notes[0].deleted).toBe(false);
+    expect(notes[0].checklistItems).toEqual([]);
+    expect(notes[0].backgroundColor).toBe("default");
+    expect(notes[0].labels).toEqual([]);
   });
 
   it("keeps valid attachments and drops malformed ones", async () => {
@@ -86,6 +90,46 @@ describe("note migration", () => {
     expect(notes[0].attachments).toHaveLength(1);
     expect(notes[0].attachments[0].kind).toBe("pdf");
     expect(notes[0].attachments[0].extractedText).toBe("hello");
+  });
+
+  it("migrates checklist, lifecycle, color and reminder fields", async () => {
+    store.set(
+      STORAGE_KEYS.notes,
+      JSON.stringify([
+        {
+          id: "checklist",
+          title: "Plan",
+          body: "",
+          updatedAt: 20,
+          pinned: true,
+          tags: ["Work"],
+          type: "checklist",
+          checklistItems: [
+            { id: "i1", text: "Ship", isCompleted: true, sortOrder: 1 },
+            { id: "i2", text: "Review", isCompleted: false, sortOrder: 0 },
+          ],
+          backgroundColor: "yellow",
+          deleted: true,
+          deletedAt: 30,
+          reminder: {
+            id: "r1",
+            scheduledAt: 40,
+            notificationId: "n1",
+            enabled: true,
+          },
+        },
+      ]),
+    );
+    const notes = await loadNotes();
+    expect(notes[0].type).toBe("checklist");
+    expect(notes[0].checklistItems.map((item) => item.text)).toEqual([
+      "Review",
+      "Ship",
+    ]);
+    expect(notes[0].backgroundColor).toBe("yellow");
+    expect(notes[0].deleted).toBe(true);
+    expect(notes[0].deletedAt).toBe(30);
+    expect(notes[0].reminder?.notificationId).toBe("n1");
   });
 });
 

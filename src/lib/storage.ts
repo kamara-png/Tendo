@@ -14,7 +14,28 @@ export const STORAGE_KEYS = {
   theme: "theme",
   accent: "accent",
   themeStyle: "themeStyle",
+  notesSchemaVersion: "notesSchemaVersion",
+  notesLayout: "notesLayout",
+  openNoteId: "openNoteId",
 } as const;
+
+export const NOTES_SCHEMA_VERSION = 2;
+
+export type ChecklistItem = {
+  id: string;
+  text: string;
+  isCompleted: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type NoteReminder = {
+  id: string;
+  scheduledAt: number;
+  notificationId: string | null;
+  enabled: boolean;
+};
 
 export type Habit = {
   id: string;
@@ -62,6 +83,14 @@ export type Note = {
   /** Archived notes are hidden from the main list. */
   archived: boolean;
   attachments: NoteAttachment[];
+  type: "text" | "checklist";
+  checklistItems: ChecklistItem[];
+  backgroundColor: string;
+  labels: string[];
+  deleted: boolean;
+  deletedAt: number | null;
+  sortOrder: number;
+  reminder: NoteReminder | null;
 };
 
 export type { StreakIconKey };
@@ -146,6 +175,43 @@ const migrateNote = (raw: unknown): Note | null => {
   const r = asRecord(raw);
   if (!r || typeof r.id !== "string") return null;
   const updatedAt = asNumber(r.updatedAt, Date.now());
+  const checklistItems = Array.isArray(r.checklistItems)
+    ? r.checklistItems
+        .map((rawItem, index): ChecklistItem | null => {
+          const item = asRecord(rawItem);
+          if (!item || typeof item.id !== "string" || typeof item.text !== "string") {
+            return null;
+          }
+          const itemUpdatedAt = asNumber(item.updatedAt, updatedAt);
+          return {
+            id: item.id,
+            text: item.text,
+            isCompleted: item.isCompleted === true,
+            sortOrder: asNumber(item.sortOrder, index),
+            createdAt: asNumber(item.createdAt, itemUpdatedAt),
+            updatedAt: itemUpdatedAt,
+          };
+        })
+        .filter((item): item is ChecklistItem => item !== null)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+    : [];
+  const reminderRaw = asRecord(r.reminder);
+  const reminder =
+    reminderRaw && typeof reminderRaw.id === "string"
+      ? {
+          id: reminderRaw.id,
+          scheduledAt: asNumber(reminderRaw.scheduledAt, 0),
+          notificationId:
+            typeof reminderRaw.notificationId === "string"
+              ? reminderRaw.notificationId
+              : null,
+          enabled: reminderRaw.enabled !== false,
+        }
+      : null;
+  const tags = asStringArray(r.tags)
+    .concat(asStringArray(r.labels))
+    .filter((tag, index, all) => all.indexOf(tag) === index)
+    .slice(0, 12);
   return {
     id: r.id,
     title: typeof r.title === "string" ? r.title : "",
@@ -153,13 +219,25 @@ const migrateNote = (raw: unknown): Note | null => {
     updatedAt,
     pinned: r.pinned === true,
     createdAt: asNumber(r.createdAt, updatedAt),
-    tags: asStringArray(r.tags).slice(0, 12),
+    tags,
     archived: r.archived === true,
     attachments: Array.isArray(r.attachments)
       ? r.attachments
           .map(migrateAttachment)
           .filter((a): a is NoteAttachment => a !== null)
       : [],
+    type: r.type === "checklist" ? "checklist" : "text",
+    checklistItems,
+    backgroundColor:
+      typeof r.backgroundColor === "string" ? r.backgroundColor : "default",
+    labels: tags,
+    deleted: r.deleted === true,
+    deletedAt:
+      typeof r.deletedAt === "number" && Number.isFinite(r.deletedAt)
+        ? r.deletedAt
+        : null,
+    sortOrder: asNumber(r.sortOrder, asNumber(r.createdAt, updatedAt)),
+    reminder,
   };
 };
 
@@ -225,6 +303,10 @@ export async function loadNotes(options?: {
  * failures are a real possibility). Callers handle the rejection.
  */
 export async function saveNotes(notes: Note[]): Promise<void> {
+  await AsyncStorage.setItem(
+    STORAGE_KEYS.notesSchemaVersion,
+    String(NOTES_SCHEMA_VERSION),
+  );
   await AsyncStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
 }
 

@@ -231,6 +231,10 @@ function RootContent() {
         }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="unified-search"
+          options={{ headerShown: false, presentation: "card" }}
+        />
       </Stack>
       <StatusBar style={mode === "dark" ? "light" : "dark"} />
 

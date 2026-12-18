@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.3.1",
+    "publishedAt": "2026-12-18T00:00:00Z",
+    "added": [
+      "Unified search across todos, notes, checklist items, labels and streaks",
+      "Trash restore and permanent-delete actions for notes",
+      "Grid and list layout preference for notes",
+      "Backward-compatible note lifecycle, checklist, reminder and color persistence fields"
+    ],
+    "changed": [
+      "Notes search now opens the unified Tendo search experience"
+    ],
+    "fixed": [
+      "Legacy notes migrate safely with complete default data for lifecycle and organization fields"
+    ]
+  },
+  {
     "version": "1.3.0",
     "publishedAt": "2026-12-18T00:00:00Z",
     "added": [
