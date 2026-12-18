@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.3.2",
+    "publishedAt": "2026-12-18T00:00:00Z",
+    "added": [
+      "Notes now opens to a calm home with All Notes, Pinned and Archive collections plus chips for your existing tags",
+      "Notes search now shows matching notes as you type, with a shortcut to search across all of Tendo",
+      "Note lists are grouped by pinned status and updated date, with collapsible sections and quick long-press actions",
+      "A refreshed note editor adds a last-edited timestamp, inline tag chips, sharing, and a compact formatting and attachment toolbar"
+    ],
+    "changed": [
+      "Notes home, lists and editor now follow Tendo's existing theme, type and surface styles"
+    ],
+    "fixed": [
+      "Existing note data, rich-text content, attachments and autosave behavior are preserved by the Notes redesign"
+    ]
+  },
+  {
     "version": "1.3.1",
     "publishedAt": "2026-12-18T00:00:00Z",
     "added": [

@@ -25,7 +25,7 @@ Semantic versioning, `major.minor.patch`:
 
 ## Native changes need a new version
 
-`runtimeVersion` is the app version, so an OTA update only reaches builds with the same version. If a change adds, removes or upgrades anything with native code (an `expo-*` or `react-native-*` module, a config plugin, `app.json` native fields), **bump the version in the same pull request**. Otherwise the OTA publish lands on builds that lack the native module and crashes them. JS-only changes are safe to OTA to any build of the current version.
+`runtimeVersion` is the OTA compatibility boundary; app version and runtime version may differ for JavaScript-only releases. Version 1.3.2 pins runtime to `1.3.1` so its Notes redesign can reach already-installed 1.3.1 builds. If a change adds, removes or upgrades anything with native code (an `expo-*` or `react-native-*` module, a config plugin, `app.json` native fields), advance `runtimeVersion` and ship a matching native build; do not publish that update to runtimes that lack the native changes.
 
 ## Release day
 
@@ -51,7 +51,7 @@ Every APK is signed with the keystore in `android-signing/` (see its README; cre
 
 - [ ] CI green on `main`
 - [ ] `EXPO_TOKEN` Actions secret set so OTA publishes are not skipped
-- [ ] Version chosen per SemVer; native changes → version bumped
+- [ ] Version chosen per SemVer; native changes → runtime advanced and matching APK shipped
 - [ ] Changelog entry written for users, not copied from commit subjects
 - [ ] `node scripts/release.mjs … --dry-run` passes
 - [ ] Annotated tag pushed
