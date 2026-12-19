@@ -33,23 +33,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Check EXPO_TOKEN
-        id: token
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "::warning::EXPO_TOKEN is not set; skipping OTA publish. Add it in Settings → Secrets and variables → Actions."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Setup EAS
-        if: steps.token.outputs.skip == 'false'
         uses: expo/expo-github-action@v8
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
       - name: Publish update
-        if: steps.token.outputs.skip == 'false'
-        run: eas update --channel production --non-interactive --message "$(git log -1 --pretty=%s)" --environment production
+        run: |
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          eas update --channel production --non-interactive --message "Tendo v${APP_VERSION}" --environment production
