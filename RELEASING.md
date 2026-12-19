@@ -11,7 +11,7 @@ One page from merged code to an installed update. The design follows [Budgeter](
 
 ## OTA updates
 
-Every push to `main` that passes CI is published to the `production` EAS Update channel (`update.yml`) with a `Tendo vX.Y.Z` message. Installed apps pick OTA updates up automatically on their next launch; nothing needs to be tagged. `EXPO_TOKEN` must be set in the repository's Actions secrets; without it, the publish job fails rather than silently skipping.
+Every push to `main` that passes CI is published to Android on the `production` EAS Update channel (`update.yml`) with a `Tendo vX.Y.Z` message. Installed apps pick OTA updates up automatically on their next launch; nothing needs to be tagged. `EXPO_TOKEN` must be set in the repository's Actions secrets; without it, the publish job fails rather than silently skipping.
 
 ## Versioning
 

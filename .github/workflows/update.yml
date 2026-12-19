@@ -41,4 +41,4 @@ jobs:
       - name: Publish update
         run: |
           APP_VERSION="$(node -p "require('./package.json').version")"
-          eas update --channel production --non-interactive --message "Tendo v${APP_VERSION}" --environment production
+          eas update --channel production --platform android --non-interactive --message "Tendo v${APP_VERSION}" --environment production
