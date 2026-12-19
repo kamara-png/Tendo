@@ -1,4 +1,3 @@
-import { Ionicons } from "@expo/vector-icons";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useMemo, useState } from "react";
 import {
@@ -13,6 +12,7 @@ import type { Note } from "../../lib/storage";
 import { sizes } from "../../styles/styles";
 import { useAppTheme } from "../../theme";
 import NoteListRow from "./NoteListRow";
+import NoteIcon from "./NoteIcon";
 
 export type NotesSection = {
   key: string;
@@ -20,16 +20,24 @@ export type NotesSection = {
   data: Note[];
 };
 
+export type BulkAction = "pin" | "archive" | "share" | "delete" | "restore";
+
 type Props = {
   title: string;
   sections: NotesSection[];
   noteCount: number;
   emptyText: string;
+  isTrash?: boolean;
+  selectionMode?: boolean;
+  selectedIds?: Set<string>;
   onBack: () => void;
   onOptions: () => void;
   onCreate: () => void;
   onOpenNote: (id: string) => void;
   onNoteOptions: (id: string) => void;
+  onToggleSelectionMode?: () => void;
+  onToggleSelect?: (id: string) => void;
+  onBulkAction?: (action: BulkAction) => void;
 };
 
 export default function NotesList({
@@ -42,6 +50,12 @@ export default function NotesList({
   onCreate,
   onOpenNote,
   onNoteOptions,
+  isTrash,
+  selectionMode = false,
+  selectedIds,
+  onToggleSelectionMode,
+  onToggleSelect,
+  onBulkAction,
 }: Props) {
   const { colors, styles } = useAppTheme();
   const insets = useSafeAreaInsets();
@@ -72,9 +86,10 @@ export default function NotesList({
     const isCollapsed = collapsed.has(section.key);
     const sectionCount =
       sections.find((item) => item.key === section.key)?.data.length ?? 0;
+    if (!section.title) return <View />;
     return (
       <Pressable
-        style={styles.notesListSectionHeader}
+        style={[styles.notesListSectionHeader, { backgroundColor: colors.background }]}
         onPress={() => toggleSection(section.key)}
         accessibilityRole="button"
         accessibilityState={{ expanded: !isCollapsed }}
@@ -82,9 +97,9 @@ export default function NotesList({
       >
         <Text style={styles.notesSectionTitle}>{section.title}</Text>
         <Text style={styles.notesSectionCount}>{sectionCount}</Text>
-        <Ionicons
-          name={isCollapsed ? "chevron-down" : "chevron-up"}
-          size={17}
+        <NoteIcon
+          name={isCollapsed ? "expand" : "collapse"}
+          size={16}
           color={colors.muted}
         />
       </Pressable>
@@ -105,12 +120,26 @@ export default function NotesList({
           accessibilityRole="button"
           accessibilityLabel="Back to Notes"
         >
-          <Ionicons name="chevron-back" size={22} color={colors.accent} />
+          <NoteIcon name="back" size={22} color={colors.accent} />
           <Text style={styles.notesBackText}>Notes</Text>
         </Pressable>
         <Text style={styles.notesListTitle} numberOfLines={1}>
-          {title}
+          {selectionMode
+            ? `${selectedIds?.size ?? 0} Selected`
+            : title}
         </Text>
+        {onToggleSelectionMode ? (
+          <Pressable
+            style={styles.notesBulkButton}
+            onPress={onToggleSelectionMode}
+            accessibilityRole="button"
+            accessibilityLabel={selectionMode ? "Done selecting" : "Select notes"}
+          >
+            <Text style={styles.notesBulkButtonText}>
+              {selectionMode ? "Done" : "Select"}
+            </Text>
+          </Pressable>
+        ) : null}
         <Pressable
           style={styles.notesHeaderButton}
           onPress={onOptions}
@@ -118,11 +147,7 @@ export default function NotesList({
           accessibilityRole="button"
           accessibilityLabel="List options"
         >
-          <Ionicons
-            name="ellipsis-horizontal"
-            size={22}
-            color={colors.accent}
-          />
+          <NoteIcon name="options" size={22} color={colors.accent} />
         </Pressable>
       </View>
       <SectionList
@@ -132,7 +157,7 @@ export default function NotesList({
           styles.notesListContent,
           { paddingBottom: insets.bottom + sizes.tabBarHeight + 112 },
         ]}
-        stickySectionHeadersEnabled={false}
+        stickySectionHeadersEnabled
         renderSectionHeader={renderSectionHeader}
         renderItem={({ item, index, section }) => (
           <Animated.View
@@ -143,18 +168,18 @@ export default function NotesList({
               note={item}
               first={index === 0}
               last={index === section.data.length - 1}
-              onPress={() => onOpenNote(item.id)}
+              selectionMode={selectionMode}
+              selected={selectedIds?.has(item.id) ?? false}
+              onPress={() =>
+                selectionMode ? onToggleSelect?.(item.id) : onOpenNote(item.id)
+              }
               onLongPress={() => onNoteOptions(item.id)}
             />
           </Animated.View>
         )}
         ListEmptyComponent={
           <View style={styles.notesListEmpty}>
-            <Ionicons
-              name="document-text-outline"
-              size={42}
-              color={colors.muted}
-            />
+            <NoteIcon name="note" size={56} color={colors.muted} />
             <Text style={styles.notesEmptyTitle}>{emptyText}</Text>
             <Text style={styles.notesEmptyBody}>
               Notes you create will be saved here.
@@ -175,13 +200,91 @@ export default function NotesList({
           { bottom: insets.bottom + sizes.tabBarHeight + 18 },
         ]}
         onPress={onCreate}
-        android_ripple={{ color: colors.onAccent }}
+        android_ripple={{ color: colors.surfaceAlt }}
         accessibilityRole="button"
         accessibilityLabel="Create a new note"
       >
-        <Ionicons name="add" size={24} color={colors.onAccent} />
-        <Text style={styles.notesFabText}>New note</Text>
+        <NoteIcon name="create" size={26} color={colors.accent} />
       </Pressable>
+      {selectionMode ? (
+        <View
+          style={[
+            styles.notesBulkBar,
+            {
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: insets.bottom + sizes.tabBarHeight + 8,
+            },
+          ]}
+        >
+          {isTrash ? (
+            <>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("restore")}
+                accessibilityRole="button"
+                accessibilityLabel="Restore selected notes"
+              >
+                <Text style={styles.notesBulkButtonText}>Restore</Text>
+              </Pressable>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("delete")}
+                accessibilityRole="button"
+                accessibilityLabel="Delete selected notes permanently"
+              >
+                <Text style={[styles.notesBulkButtonText, styles.notesBulkButtonTextDanger]}>
+                  Delete
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("pin")}
+                accessibilityRole="button"
+                accessibilityLabel="Pin selected notes"
+              >
+                <Text style={styles.notesBulkButtonText}>Pin</Text>
+              </Pressable>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("archive")}
+                accessibilityRole="button"
+                accessibilityLabel="Archive selected notes"
+              >
+                <Text style={styles.notesBulkButtonText}>Archive</Text>
+              </Pressable>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("share")}
+                accessibilityRole="button"
+                accessibilityLabel="Share selected notes"
+              >
+                <Text style={styles.notesBulkButtonText}>Share</Text>
+              </Pressable>
+              <Pressable
+                style={styles.notesBulkButton}
+                disabled={!selectedIds?.size}
+                onPress={() => onBulkAction?.("delete")}
+                accessibilityRole="button"
+                accessibilityLabel="Move selected notes to trash"
+              >
+                <Text style={[styles.notesBulkButtonText, styles.notesBulkButtonTextDanger]}>
+                  Trash
+                </Text>
+              </Pressable>
+            </>
+          )}
+        </View>
+      ) : null}
     </Animated.View>
   );
 }

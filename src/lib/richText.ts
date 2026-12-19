@@ -916,6 +916,65 @@ export function plainInlineText(text: string): string {
   return tokenizeInline(text, []).segments.map((s) => s.text).join("");
 }
 
+/** Flip the `[ ]`/`[x]` of the task on line `lineIndex`; other lines untouched. */
+export function toggleTaskAtLine(text: string, lineIndex: number): string {
+  const lines = text.split("\n");
+  const line = lines[lineIndex];
+  if (line === undefined) return text;
+  const parsed = parseBlockLine(line);
+  if (parsed.kind !== "task") return text;
+  const next = parsed.checked
+    ? line.replace(/\[(?:x|X)\]/, "[ ]")
+    : line.replace(/\[ \]/, "[x]");
+  if (next === line) return text;
+  lines[lineIndex] = next;
+  return lines.join("\n");
+}
+
+/** Done/total counts over every checklist item in the body. */
+export function checklistProgress(text: string): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const line of text.split("\n")) {
+    const parsed = parseBlockLine(line);
+    if (parsed.kind === "task") {
+      total += 1;
+      if (parsed.checked) done += 1;
+    }
+  }
+  return { done, total };
+}
+
+/**
+ * Share/export text: inline markers stripped, bullets kept as "- ",
+ * tasks as "- [x] ", numbered lines renumbered, blank lines preserved.
+ */
+export function plainTextBody(text: string): string {
+  let number = 0;
+  return text
+    .split("\n")
+    .map((line) => {
+      const parsed = parseBlockLine(line);
+      const content = plainInlineText(parsed.content);
+      if (parsed.kind === "task") {
+        number = 0;
+        return `- [${parsed.checked ? "x" : " "}] ${content}`.trimEnd();
+      }
+      if (parsed.kind === "bullet") {
+        number = 0;
+        return `- ${content}`.trimEnd();
+      }
+      if (parsed.kind === "numbered") {
+        number += 1;
+        return `${number}. ${content}`.trimEnd();
+      }
+      number = 0;
+      return content;
+    })
+    .join("\n")
+    .trim();
+}
+
 // ---------------------------------------------------------------------------
 // Undo / redo history (body + selection snapshots)
 // ---------------------------------------------------------------------------

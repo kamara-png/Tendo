@@ -1,4 +1,3 @@
-import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
 import {
   useCallback,
@@ -35,7 +34,8 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import NotesHome from "../../components/notes/NotesHome";
-import NotesList, { type NotesSection } from "../../components/notes/NotesList";
+import NotesList, { type BulkAction, type NotesSection } from "../../components/notes/NotesList";
+import NoteIcon from "../../components/notes/NoteIcon";
 import NoteActionsMenu from "../../components/notes/NoteActionsMenu";
 import { successFeedback, tapFeedback } from "../../lib/haptics";
 import {
@@ -58,9 +58,11 @@ import {
   marksAt,
   marksForSelection,
   parseBlockLine,
+  plainTextBody,
   shortcutAction,
   toggleBlock,
   toggleInlineSelection,
+  toggleTaskAtLine,
   tokenizeInline,
   transformTextChange,
   type BlockToggleKind,
@@ -69,6 +71,7 @@ import {
   type TextSelection,
 } from "../../lib/richText";
 import { readSettings } from "../../lib/settings";
+import { groupNotesByDate } from "../../lib/notesGrouping";
 import { searchNotes } from "../../lib/notesSearch";
 import {
   loadNotes,
@@ -164,6 +167,9 @@ export default function NotesScreen() {
   const [loaded, setLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [menuNoteId, setMenuNoteId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [autofocusTitle, setAutofocusTitle] = useState(false);
   const [listMode, setListMode] = useState<ListMode | null>(null);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -359,12 +365,15 @@ export default function NotesScreen() {
     () => notes.filter((note) => hasContent(note) && !note.deleted),
     [notes],
   );
-  const allTags = useMemo(
-    () =>
-      [...new Set(activeNotes.flatMap((note) => note.tags))]
-        .sort((a, b) => a.localeCompare(b)),
-    [activeNotes],
-  );
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of activeNotes) {
+      for (const tag of note.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => a.tag.localeCompare(b.tag));
+  }, [activeNotes]);
   const searchResults = useMemo(
     () => searchNotes(notes, searchQuery),
     [notes, searchQuery],
@@ -418,33 +427,18 @@ export default function NotesScreen() {
       }
       remaining = visibleNotes.filter((note) => !note.pinned);
     }
-    const now = new Date();
-    const todayStart = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-    ).getTime();
-    const weekStartDate = new Date(todayStart);
-    weekStartDate.setDate(weekStartDate.getDate() - 6);
-    const weekStart = weekStartDate.getTime();
-    const today = remaining.filter((note) => note.updatedAt >= todayStart);
-    const previousWeek = remaining.filter(
-      (note) => note.updatedAt < todayStart && note.updatedAt >= weekStart,
-    );
-    const earlier = remaining.filter((note) => note.updatedAt < weekStart);
-    if (today.length) sections.push({ key: "today", title: "Today", data: today });
-    if (previousWeek.length) {
-      sections.push({
-        key: "previous",
-        title: "Previous 7 Days",
-        data: previousWeek,
-      });
-    }
-    if (earlier.length) {
-      sections.push({ key: "earlier", title: "Earlier", data: earlier });
-    }
+    const grouped = groupNotesByDate(remaining, {
+      field:
+        listMode === "trash"
+          ? "deletedAt"
+          : sortMode === "created"
+            ? "createdAt"
+            : "updatedAt",
+      sort: sortMode,
+    });
+    sections.push(...grouped);
     return sections;
-  }, [listMode, visibleNotes]);
+  }, [listMode, sortMode, visibleNotes]);
 
   const listTitle =
     listMode === "pinned"
@@ -464,43 +458,111 @@ export default function NotesScreen() {
         id: "all" as const,
         title: "All Notes",
         count: activeNotes.filter((note) => !note.archived).length,
-        icon: "document-text-outline" as const,
+        icon: "note" as const,
       },
       {
         id: "pinned" as const,
         title: "Pinned",
         count: activeNotes.filter((note) => note.pinned && !note.archived).length,
-        icon: "pin-outline" as const,
+        icon: "pin" as const,
       },
       {
         id: "archive" as const,
         title: "Archive",
         count: activeNotes.filter((note) => note.archived).length,
-        icon: "archive-outline" as const,
+        icon: "archive" as const,
+      },
+      {
+        id: "trash" as const,
+        title: "Recently Deleted",
+        count: notes.filter((note) => hasContent(note) && note.deleted).length,
+        icon: "delete" as const,
       },
     ],
-    [activeNotes],
+    [activeNotes, notes],
   );
   const openNotesOptions = () => {
-    const sortIndex = SORT_OPTIONS.findIndex(
-      (option) => option.key === sortMode,
-    );
-    const nextSort = SORT_OPTIONS[(sortIndex + 1) % SORT_OPTIONS.length];
     Alert.alert("Notes options", undefined, [
+      ...SORT_OPTIONS.map((option) => ({
+        text: `${option.key === sortMode ? "✓ " : ""}Sort by ${option.label}`,
+        onPress: () => setSortMode(option.key),
+      })),
       {
-        text: "Trash",
-        onPress: () => setListMode("trash"),
+        text: "Recently Deleted",
+        onPress: () => {
+          setSelectionMode(false);
+          setSelectedIds(new Set());
+          setListMode("trash");
+        },
       },
-      {
-        text: `Sort by ${nextSort.label.toLowerCase()}`,
-        onPress: () => setSortMode(nextSort.key),
-      },
-      { text: "Cancel", style: "cancel" },
+      { text: "Cancel", style: "cancel" as const },
     ]);
+  };
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  // Bulk actions for Select mode: one state update + one save for the batch.
+  const doBulkAction = (action: BulkAction) => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const now = Date.now();
+    const idSet = new Set(ids);
+    markDirty();
+    if (action === "share") {
+      const text = ids
+        .map((id) => notesRef.current.find((n) => n.id === id))
+        .filter(Boolean)
+        .map((note) =>
+          [note!.title.trim(), plainTextBody(note!.body)]
+            .filter(Boolean)
+            .join("\n\n"),
+        )
+        .join("\n\n---\n\n");
+      void Share.share({ message: text || "Empty note" }).catch(() => {});
+      exitSelectionMode();
+      return;
+    }
+    if (action === "delete" && listMode === "trash") {
+      const doomed = notesRef.current.filter((n) => idSet.has(n.id));
+      const next = notesRef.current.filter((n) => !idSet.has(n.id));
+      notesRef.current = next;
+      setNotes(next);
+      doomed.forEach((n) => void deleteNoteFiles(n));
+    } else {
+      const allPinned = ids.every(
+        (id) => notesRef.current.find((n) => n.id === id)?.pinned,
+      );
+      const next = notesRef.current.map((note) => {
+        if (!idSet.has(note.id)) return note;
+        if (action === "pin") return { ...note, pinned: !allPinned, updatedAt: now };
+        if (action === "archive")
+          return { ...note, archived: listMode !== "archive", updatedAt: now };
+        if (action === "restore")
+          return { ...note, deleted: false, deletedAt: null, archived: false, updatedAt: now };
+        return { ...note, deleted: true, deletedAt: now, archived: false, updatedAt: now };
+      });
+      notesRef.current = next;
+      setNotes(next);
+    }
+    exitSelectionMode();
+    void flushSave();
   };
 
   const selectNote = useCallback(
     (id: string | null) => {
+      setAutofocusTitle(false);
       if (id !== null) {
         setTagsText("");
         setPreview(false);
@@ -583,7 +645,7 @@ export default function NotesScreen() {
   const createNote = () => {
     const now = Date.now();
     const note: Note = {
-      id: now.toString(),
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
       title: "",
       body: "",
       updatedAt: now,
@@ -606,6 +668,7 @@ export default function NotesScreen() {
     setSaveStatus("saved");
     setNotes((prev) => [note, ...prev]);
     selectNote(note.id);
+    setAutofocusTitle(true);
   };
 
   const updateSelected = (
@@ -996,7 +1059,7 @@ export default function NotesScreen() {
     if (!source) return;
     closeNoteMenu();
     const now = Date.now();
-    const newId = now.toString();
+    const newId = `${now}-${Math.random().toString(36).slice(2, 8)}`;
     const attachments = await copyAttachmentsForDuplicate(
       newId,
       source.attachments ?? [],
@@ -1022,9 +1085,10 @@ export default function NotesScreen() {
 
   const shareNote = async (note: Note) => {
     closeNoteMenu();
-    const text = [note.title.trim(), note.body.trim()]
-      .filter(Boolean)
-      .join("\n\n");
+    const body = plainTextBody(note.body);
+    const tagLine =
+      note.tags.length > 0 ? note.tags.map((t) => `#${t}`).join(" ") : "";
+    const text = [note.title.trim(), body, tagLine].filter(Boolean).join("\n\n");
     try {
       await Share.share({ message: text || "Empty note", title: note.title });
     } catch {
@@ -1167,14 +1231,30 @@ export default function NotesScreen() {
               indentStyle,
             ]}
           >
-            <Text
-              style={[
-                styles.notePreviewCheckbox,
-                parsed.checked && { color: colors.palette[1] },
-              ]}
+            <Pressable
+              onPress={() => {
+                const nextBody = toggleTaskAtLine(selected.body, i);
+                if (nextBody !== selected.body) {
+                  commitBody(nextBody, { ...selRef.current }, "push", {
+                    focus: false,
+                  });
+                  void successFeedback();
+                }
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityState={{ checked: parsed.checked }}
+              accessibilityLabel={parsed.checked ? "Mark as not done" : "Mark as done"}
             >
-              {parsed.checked ? "☑" : "☐"}
-            </Text>
+              <Text
+                style={[
+                  styles.notePreviewCheckbox,
+                  parsed.checked && { color: colors.palette[1] },
+                ]}
+              >
+                {parsed.checked ? "☑" : "☐"}
+              </Text>
+            </Pressable>
             <Text
               style={[
                 styles.notePreviewBullet,
@@ -1255,7 +1335,7 @@ export default function NotesScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={`Back to ${listMode ? listTitle : "Notes"}`}
               >
-                <Ionicons name="chevron-back" size={22} color={colors.accent} />
+                <NoteIcon name="back" size={22} color={colors.accent} />
                 <Text style={styles.notesEditorBackText} numberOfLines={1}>
                   {listMode ? listTitle : "Notes"}
                 </Text>
@@ -1267,11 +1347,7 @@ export default function NotesScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Share note"
                 >
-                  <Ionicons
-                    name="share-outline"
-                    size={20}
-                    color={colors.accent}
-                  />
+<NoteIcon name="share" size={20} color={colors.accent} />
                 </Pressable>
                 <Pressable
                   style={styles.notesHeaderButton}
@@ -1279,11 +1355,7 @@ export default function NotesScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Note options"
                 >
-                  <Ionicons
-                    name="ellipsis-horizontal"
-                    size={21}
-                    color={colors.accent}
-                  />
+<NoteIcon name="options" size={21} color={colors.accent} />
                 </Pressable>
                 <Pressable
                   style={[
@@ -1309,15 +1381,15 @@ export default function NotesScreen() {
                           : "Save note"
                   }
                 >
-                  <Ionicons
+                  <NoteIcon
                     name={
                       saveStatus === "saved"
-                        ? "checkmark"
+                        ? "saved"
                         : saveStatus === "saving"
-                          ? "sync-circle-outline"
+                          ? "saving"
                           : saveStatus === "error"
-                            ? "alert-circle-outline"
-                            : "save-outline"
+                            ? "error"
+                            : "save"
                     }
                     size={15}
                     color={
@@ -1347,7 +1419,8 @@ export default function NotesScreen() {
             </View>
 
             <Text style={styles.notesEditorTimestamp}>
-              Last edited {formatDate(selected.updatedAt)}
+              {formatDate(selected.updatedAt)} · {wordCount(selected.body)}{" "}
+              {wordCount(selected.body) === 1 ? "word" : "words"}
             </Text>
             <TextInput
               style={styles.noteEditorTitleInput}
@@ -1355,10 +1428,151 @@ export default function NotesScreen() {
               placeholderTextColor={colors.muted}
               value={selected.title}
               onChangeText={(title) => updateSelected({ title })}
-              autoFocus={false}
+              autoFocus={autofocusTitle}
             />
-            <View style={styles.noteEditorDivider} />
 
+            {preview ? (
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
+                {selected.body.trim() === "" ? (
+                  <Text style={[styles.notePreviewBody, { color: colors.muted }]}>
+                    Nothing to preview yet.
+                  </Text>
+                ) : (
+                  previewBlocks.map((block, i) => renderPreviewBlock(block, i))
+                )}
+              </ScrollView>
+            ) : (
+              <TextInput
+                ref={bodyRef}
+                style={styles.noteEditorBodyInput}
+                placeholder="Start writing..."
+                placeholderTextColor={colors.muted}
+                value={selected.body}
+                onChangeText={onBodyChange}
+                onSelectionChange={onSelectionChange}
+                onKeyPress={onBodyKeyPress}
+                multiline
+                textAlignVertical="top"
+              />
+            )}
+
+            {attachments.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.noteAttachStrip}
+              >
+                {attachments.map((attachment) =>
+                  attachment.kind === "image" ? (
+                    <View key={attachment.id} style={styles.noteAttachThumbWrap}>
+                      <Pressable
+                        onPress={() => setFullscreen(attachment)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${attachment.fileName}`}
+                      >
+                        <Image
+                          source={{ uri: absoluteUri(attachment.uri) }}
+                          style={styles.noteAttachThumb}
+                          resizeMode="cover"
+                        />
+                      </Pressable>
+                      <Pressable
+                        style={styles.noteAttachRemove}
+                        onPress={() => removeAttachment(attachment)}
+                        hitSlop={6}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${attachment.fileName}`}
+                      >
+                        <NoteIcon name="close" size={16} color={colors.onAccent} />
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <View key={attachment.id} style={styles.noteAttachPdf}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <NoteIcon name="note" size={22} color={colors.danger} active />
+                        <Text style={styles.noteAttachName} numberOfLines={1}>
+                          {attachment.fileName}
+                        </Text>
+                        <Pressable
+                          onPress={() => removeAttachment(attachment)}
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${attachment.fileName}`}
+                        >
+                          <NoteIcon name="clear" size={20} color={colors.muted} />
+                        </Pressable>
+                      </View>
+                      <Text style={styles.noteAttachMeta}>
+                        {attachment.pageCount
+                          ? `${attachment.pageCount} page${attachment.pageCount === 1 ? "" : "s"}`
+                          : "PDF"}
+                        {attachment.sizeBytes
+                          ? ` · ${humanSize(attachment.sizeBytes)}`
+                          : ""}
+                        {attachment.extractedText
+                          ? ` · text ready`
+                          : " · no readable text (scanned?)"}
+                      </Text>
+                      <View style={styles.noteAttachActions}>
+                        <Pressable
+                          onPress={() => void openOne(attachment)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open ${attachment.fileName}`}
+                        >
+                          <Text style={styles.noteAttachActionText}>Open</Text>
+                        </Pressable>
+                        {attachment.extractedText ? (
+                          <Pressable
+                            onPress={() => insertExtractedText(attachment)}
+                            accessibilityRole="button"
+                            accessibilityLabel="Insert extracted PDF text into note"
+                          >
+                            <Text style={styles.noteAttachActionText}>
+                              Insert text
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ),
+                )}
+              </ScrollView>
+            ) : null}
+
+            <View style={styles.notesEditorTags}>
+              {selected.tags.map((tag) => (
+                <Pressable
+                  key={tag}
+                  style={styles.notesEditorTagChip}
+                  onPress={() => removeTag(tag)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove tag ${tag}`}
+                >
+                  <Text style={styles.notesEditorTagText}>#{tag}</Text>
+                  <NoteIcon name="close" size={14} color={colors.muted} />
+                </Pressable>
+              ))}
+              <View style={styles.notesEditorAddTag}>
+                <NoteIcon
+                  name="tag"
+                  size={17}
+                  color={colors.muted}
+                />
+                <TextInput
+                  ref={tagsInputRef}
+                  style={styles.noteTagsInput}
+                  placeholder="Add tag"
+                  placeholderTextColor={colors.muted}
+                  value={tagsText}
+                  onChangeText={setTagsText}
+                  onBlur={commitTags}
+                  onSubmitEditing={commitTags}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="done"
+                />
+              </View>
+            </View>
             {showToolbar ? (
               <ScrollView
                 horizontal
@@ -1473,8 +1687,8 @@ export default function NotesScreen() {
                   active={blockState.bullet}
                   onPress={() => applyBlockToggle("bullet")}
                 >
-                  <Ionicons
-                      name="list-outline"
+                  <NoteIcon
+                      name="bulletList"
                       size={20}
                       color={markColor(blockState.bullet)}
                     />
@@ -1502,8 +1716,8 @@ export default function NotesScreen() {
                   active={blockState.checklist}
                   onPress={() => applyBlockToggle("checklist")}
                 >
-                  <Ionicons
-                      name="checkbox-outline"
+                  <NoteIcon
+                      name="checklist"
                       size={20}
                       color={markColor(blockState.checklist)}
                     />
@@ -1514,8 +1728,8 @@ export default function NotesScreen() {
                   label="Indent"
                   onPress={() => applyIndent(1)}
                 >
-                  <Ionicons
-                      name="chevron-forward-outline"
+                  <NoteIcon
+                      name="indent"
                       size={20}
                       color={colors.text}
                     />
@@ -1526,8 +1740,8 @@ export default function NotesScreen() {
                   label="Outdent"
                   onPress={() => applyIndent(-1)}
                 >
-                  <Ionicons
-                      name="chevron-back-outline"
+                  <NoteIcon
+                      name="outdent"
                       size={20}
                       color={colors.text}
                     />
@@ -1538,8 +1752,8 @@ export default function NotesScreen() {
                   label="Clear formatting"
                   onPress={clearFormatting}
                 >
-                  <Ionicons
-                      name="backspace-outline"
+                  <NoteIcon
+                      name="clearFormatting"
                       size={20}
                       color={colors.text}
                     />
@@ -1551,8 +1765,8 @@ export default function NotesScreen() {
                   disabled={!historyState.undo}
                   onPress={applyUndo}
                 >
-                  <Ionicons
-                      name="arrow-undo-outline"
+                  <NoteIcon
+                      name="undo"
                       size={20}
                       color={colors.text}
                     />
@@ -1564,8 +1778,8 @@ export default function NotesScreen() {
                   disabled={!historyState.redo}
                   onPress={applyRedo}
                 >
-                  <Ionicons
-                      name="arrow-redo-outline"
+                  <NoteIcon
+                      name="redo"
                       size={20}
                       color={colors.text}
                     />
@@ -1578,7 +1792,7 @@ export default function NotesScreen() {
                   disabled={attaching}
                   onPress={promptAddImage}
                 >
-                  <Ionicons name="image-outline" size={20} color={colors.accent} />
+                  <NoteIcon name="image" size={20} color={colors.accent} />
                 </ToolbarButton>
                 <ToolbarButton
                   buttonStyle={styles.noteToolbarButton}
@@ -1587,8 +1801,8 @@ export default function NotesScreen() {
                   disabled={attaching}
                   onPress={() => void addPdf()}
                 >
-                  <Ionicons
-                      name="document-attach-outline"
+                  <NoteIcon
+                      name="importPdf"
                       size={20}
                       color={colors.accent}
                     />
@@ -1600,8 +1814,8 @@ export default function NotesScreen() {
                   active={preview}
                   onPress={() => setPreview((v) => !v)}
                 >
-                  <Ionicons
-                      name={preview ? "create-outline" : "eye-outline"}
+                  <NoteIcon
+                      name={preview ? "edit" : "preview"}
                       size={20}
                       color={markColor(preview)}
                     />
@@ -1609,148 +1823,6 @@ export default function NotesScreen() {
               </ScrollView>
             ) : null}
 
-            {preview ? (
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
-                {selected.body.trim() === "" ? (
-                  <Text style={[styles.notePreviewBody, { color: colors.muted }]}>
-                    Nothing to preview yet.
-                  </Text>
-                ) : (
-                  previewBlocks.map((block, i) => renderPreviewBlock(block, i))
-                )}
-              </ScrollView>
-            ) : (
-              <TextInput
-                ref={bodyRef}
-                style={styles.noteEditorBodyInput}
-                placeholder="Start writing... (# heading, - [ ] checklist, **bold**)"
-                placeholderTextColor={colors.muted}
-                value={selected.body}
-                onChangeText={onBodyChange}
-                onSelectionChange={onSelectionChange}
-                onKeyPress={onBodyKeyPress}
-                multiline
-                textAlignVertical="top"
-              />
-            )}
-
-            {attachments.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.noteAttachStrip}
-              >
-                {attachments.map((attachment) =>
-                  attachment.kind === "image" ? (
-                    <View key={attachment.id} style={styles.noteAttachThumbWrap}>
-                      <Pressable
-                        onPress={() => setFullscreen(attachment)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Open ${attachment.fileName}`}
-                      >
-                        <Image
-                          source={{ uri: absoluteUri(attachment.uri) }}
-                          style={styles.noteAttachThumb}
-                          resizeMode="cover"
-                        />
-                      </Pressable>
-                      <Pressable
-                        style={styles.noteAttachRemove}
-                        onPress={() => removeAttachment(attachment)}
-                        hitSlop={6}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${attachment.fileName}`}
-                      >
-                        <Ionicons name="close" size={16} color={colors.surface} />
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <View key={attachment.id} style={styles.noteAttachPdf}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Ionicons name="document-text" size={22} color={colors.danger} />
-                        <Text style={styles.noteAttachName} numberOfLines={1}>
-                          {attachment.fileName}
-                        </Text>
-                        <Pressable
-                          onPress={() => removeAttachment(attachment)}
-                          hitSlop={6}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Remove ${attachment.fileName}`}
-                        >
-                          <Ionicons name="close-circle" size={20} color={colors.muted} />
-                        </Pressable>
-                      </View>
-                      <Text style={styles.noteAttachMeta}>
-                        {attachment.pageCount
-                          ? `${attachment.pageCount} page${attachment.pageCount === 1 ? "" : "s"}`
-                          : "PDF"}
-                        {attachment.sizeBytes
-                          ? ` · ${humanSize(attachment.sizeBytes)}`
-                          : ""}
-                        {attachment.extractedText
-                          ? ` · text ready`
-                          : " · no readable text (scanned?)"}
-                      </Text>
-                      <View style={styles.noteAttachActions}>
-                        <Pressable
-                          onPress={() => void openOne(attachment)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open ${attachment.fileName}`}
-                        >
-                          <Text style={styles.noteAttachActionText}>Open</Text>
-                        </Pressable>
-                        {attachment.extractedText ? (
-                          <Pressable
-                            onPress={() => insertExtractedText(attachment)}
-                            accessibilityRole="button"
-                            accessibilityLabel="Insert extracted PDF text into note"
-                          >
-                            <Text style={styles.noteAttachActionText}>
-                              Insert text
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </View>
-                  ),
-                )}
-              </ScrollView>
-            ) : null}
-
-            <View style={styles.notesEditorTags}>
-              {selected.tags.map((tag) => (
-                <Pressable
-                  key={tag}
-                  style={styles.notesEditorTagChip}
-                  onPress={() => removeTag(tag)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove tag ${tag}`}
-                >
-                  <Text style={styles.notesEditorTagText}>#{tag}</Text>
-                  <Ionicons name="close" size={14} color={colors.muted} />
-                </Pressable>
-              ))}
-              <View style={styles.notesEditorAddTag}>
-                <Ionicons
-                  name="pricetag-outline"
-                  size={17}
-                  color={colors.muted}
-                />
-                <TextInput
-                  ref={tagsInputRef}
-                  style={styles.noteTagsInput}
-                  placeholder="Add tag"
-                  placeholderTextColor={colors.muted}
-                  value={tagsText}
-                  onChangeText={setTagsText}
-                  onBlur={commitTags}
-                  onSubmitEditing={commitTags}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  returnKeyType="done"
-                />
-              </View>
-            </View>
             <View style={styles.notesBottomToolbar}>
               <Pressable
                 style={[
@@ -1779,8 +1851,8 @@ export default function NotesScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Insert checklist"
               >
-                <Ionicons
-                  name="checkbox-outline"
+                <NoteIcon
+                  name="checklist"
                   size={21}
                   color={colors.accent}
                 />
@@ -1793,8 +1865,8 @@ export default function NotesScreen() {
                 accessibilityLabel="Add image or PDF attachment"
                 accessibilityState={{ disabled: attaching }}
               >
-                <Ionicons
-                  name="attach-outline"
+                <NoteIcon
+                  name="attach"
                   size={21}
                   color={attaching ? colors.muted : colors.accent}
                 />
@@ -1805,18 +1877,30 @@ export default function NotesScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Add tag"
               >
-                <Ionicons
-                  name="pricetag-outline"
+                <NoteIcon
+                  name="tag"
                   size={20}
                   color={colors.accent}
                 />
               </Pressable>
-            </View>
-            <View style={styles.noteEditorFooter}>
-              <Text style={styles.noteEditorMetaText}>
-                {wordCount(selected.body)} words · {selected.body.length} chars
-                {attaching ? " · adding file…" : ""}
-              </Text>
+              <Pressable
+                style={styles.notesBottomTool}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  void flushSave();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Done"
+              >
+                <Text
+                  style={[
+                    styles.notesAaLabel,
+                    { color: colors.accent, fontSize: 15 },
+                  ]}
+                >
+                  Done
+                </Text>
+              </Pressable>
             </View>
           </View>
           </KeyboardAvoidingView>
@@ -1907,6 +1991,7 @@ export default function NotesScreen() {
           onQueryChange={setSearchQuery}
           onCollectionPress={(id) => {
             setSearchQuery("");
+            exitSelectionMode();
             setListMode(id);
           }}
           onTagPress={(tag) => {
@@ -1936,7 +2021,18 @@ export default function NotesScreen() {
                     ? `No notes tagged ${activeTag ?? ""}`
                     : "No notes found"
           }
-          onBack={() => setListMode(null)}
+          isTrash={listMode === "trash"}
+          selectionMode={selectionMode}
+          selectedIds={selectedIds}
+          onToggleSelectionMode={() =>
+            selectionMode ? exitSelectionMode() : setSelectionMode(true)
+          }
+          onToggleSelect={toggleSelect}
+          onBulkAction={doBulkAction}
+          onBack={() => {
+            exitSelectionMode();
+            setListMode(null);
+          }}
           onOptions={openNotesOptions}
           onCreate={createNote}
           onOpenNote={selectNote}

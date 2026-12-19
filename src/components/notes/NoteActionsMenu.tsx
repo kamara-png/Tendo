@@ -1,10 +1,9 @@
-import { Ionicons } from "@expo/vector-icons";
-import type { ComponentProps } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { parseBlockLine, plainInlineText } from "../../lib/richText";
 import type { Note } from "../../lib/storage";
 import { useAppTheme } from "../../theme";
+import NoteIcon, { type NoteIconName } from "./NoteIcon";
 
 type Props = {
   note: Note | null;
@@ -37,10 +36,11 @@ function NoteActionsMenu({
     .trim();
 
   const action = (
-    icon: ComponentProps<typeof Ionicons>["name"],
+    icon: NoteIconName,
     label: string,
     onPress: () => void,
     destructive = false,
+    active = false,
   ) => (
     <Pressable
       style={({ pressed }) => [
@@ -51,10 +51,11 @@ function NoteActionsMenu({
       accessibilityRole="button"
       accessibilityLabel={label}
     >
-      <Ionicons
+      <NoteIcon
         name={icon}
-        size={22}
+        size={21}
         color={destructive ? colors.danger : colors.accent}
+        active={active}
       />
       <Text
         style={[
@@ -90,18 +91,14 @@ function NoteActionsMenu({
           >
             <View style={styles.noteMenuHandle} />
             <View style={styles.noteMenuPreview}>
-              <Ionicons
-                name="document-text"
-                size={20}
-                color={colors.accent}
-              />
+              <NoteIcon name="note" size={20} color={colors.accent} active />
               <View style={{ flex: 1 }}>
                 <View style={styles.noteMenuTitleRow}>
                   <Text style={styles.noteMenuTitle} numberOfLines={1}>
                     {note.title.trim() || "Untitled note"}
                   </Text>
                   {note.pinned ? (
-                    <Ionicons name="pin" size={14} color={colors.accent} />
+                    <NoteIcon name="pin" size={14} color={colors.accent} active />
                   ) : null}
                 </View>
                 <Text style={styles.noteMenuPreviewText} numberOfLines={1}>
@@ -110,26 +107,30 @@ function NoteActionsMenu({
               </View>
             </View>
             {action(
-              note.pinned ? "pin" : "pin-outline",
+              "pin",
               note.pinned ? "Unpin note" : "Pin note",
               () => onTogglePin(note.id),
+              false,
+              note.pinned,
             )}
-            {action("copy-outline", "Duplicate note", () =>
+            {action("duplicate", "Duplicate note", () =>
               onDuplicate(note.id),
             )}
             {action(
-              note.archived ? "archive" : "archive-outline",
+              "archive",
               note.archived ? "Unarchive note" : "Archive note",
               () => onToggleArchive(note.id),
+              false,
+              note.archived,
             )}
             {note.deleted
-              ? action("refresh-outline", "Restore note", () =>
+              ? action("restore", "Restore note", () =>
                   onRestore(note.id),
                 )
               : null}
-            {action("share-outline", "Share note text", () => onShare(note))}
+            {action("share", "Share note text", () => onShare(note))}
             {action(
-              "trash-outline",
+              "delete",
               note.deleted ? "Delete permanently" : "Move to Trash",
               () => onDelete(note.id),
               true,

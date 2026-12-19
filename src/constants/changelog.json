@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.3.3",
+    "publishedAt": "2026-12-19T00:00:00Z",
+    "added": [
+      "Notes redesigned in the Apple Notes style: flat search field, folder-style collections including Recently Deleted, and two-line note rows showing the date, preview and checklist progress at a glance",
+      "Select mode in note lists: tap Select, tick notes, then pin, archive, share, trash or restore them together",
+      "Checklist items in the reading preview can now be tapped to check off, and new notes open the keyboard straight away with a Done button to finish",
+      "Icons throughout Notes now use SF Symbols on iOS with matching icons on Android, and note search matches multiple words across titles, content, tags and attachments"
+    ],
+    "changed": [
+      "Note lists group by Today, Yesterday, the previous 7 and 30 days, then by month, with Apple-style dates in each row; the editor toolbar now sits flush above the bottom bar and saving stays quietly in the background"
+    ],
+    "fixed": [
+      "Sharing a note now sends clean readable text instead of formatting markers, notes shared from Select mode come through together, and rapidly created or duplicated notes can no longer collide on the same id"
+    ]
+  },
+  {
     "version": "1.3.2",
     "publishedAt": "2026-12-18T00:00:00Z",
     "added": [

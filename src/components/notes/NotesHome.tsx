@@ -1,4 +1,3 @@
-import { Ionicons } from "@expo/vector-icons";
 import Animated, {
   Extrapolation,
   FadeIn,
@@ -15,17 +14,20 @@ import type { Note } from "../../lib/storage";
 import { sizes } from "../../styles/styles";
 import { useAppTheme } from "../../theme";
 import NoteListRow from "./NoteListRow";
+import NoteIcon, { type NoteIconName } from "./NoteIcon";
 
 type Collection = {
-  id: "all" | "pinned" | "archive";
+  id: "all" | "pinned" | "archive" | "trash";
   title: string;
   count: number;
-  icon: "document-text-outline" | "pin-outline" | "archive-outline";
+  icon: NoteIconName;
 };
+
+export type TagCount = { tag: string; count: number };
 
 type Props = {
   collections: Collection[];
-  tags: string[];
+  tags: TagCount[];
   results: Note[];
   query: string;
   resultCount: number;
@@ -109,7 +111,7 @@ export default function NotesHome({
             accessibilityRole="button"
             accessibilityLabel="Search all Tendo"
           >
-            <Ionicons name="search" size={21} color={colors.accent} />
+            <NoteIcon name="search" size={22} color={colors.accent} />
           </Pressable>
           <Pressable
             style={styles.notesHeaderButton}
@@ -117,11 +119,7 @@ export default function NotesHome({
             accessibilityRole="button"
             accessibilityLabel="Notes options"
           >
-            <Ionicons
-              name="ellipsis-horizontal"
-              size={22}
-              color={colors.accent}
-            />
+            <NoteIcon name="options" size={22} color={colors.accent} />
           </Pressable>
         </View>
       </View>
@@ -136,7 +134,7 @@ export default function NotesHome({
         </Animated.View>
 
         <View style={styles.notesSearchField}>
-          <Ionicons name="search" size={19} color={colors.muted} />
+          <NoteIcon name="search" size={16} color={colors.muted} />
           <TextInput
             style={styles.notesSearchInput}
             placeholder="Search notes"
@@ -155,7 +153,7 @@ export default function NotesHome({
               accessibilityRole="button"
               accessibilityLabel="Clear search"
             >
-              <Ionicons name="close-circle" size={19} color={colors.muted} />
+              <NoteIcon name="clear" size={18} color={colors.muted} />
             </Pressable>
           ) : null}
         </View>
@@ -179,9 +177,13 @@ export default function NotesHome({
               />
             ))}
             {resultsReady && resultCount === 0 ? (
-              <Text style={styles.notesSearchEmpty}>
-                No notes match that search.
-              </Text>
+              <View style={styles.notesListEmpty}>
+                <NoteIcon name="note" size={44} color={colors.muted} />
+                <Text style={styles.notesEmptyTitle}>No Results</Text>
+                <Text style={styles.notesEmptyBody}>
+                  No notes match that search.
+                </Text>
+              </View>
             ) : null}
             {resultCount > results.length ? (
               <Pressable
@@ -192,11 +194,7 @@ export default function NotesHome({
                 <Text style={styles.notesShowAllResultsText}>
                   Show all {resultCount} results
                 </Text>
-                <Ionicons
-                  name="chevron-forward"
-                  size={16}
-                  color={colors.accent}
-                />
+                <NoteIcon name="disclosure" size={16} color={colors.accent} />
               </Pressable>
             ) : null}
           </>
@@ -216,19 +214,10 @@ export default function NotesHome({
               accessibilityLabel={`${collection.title}, ${collection.count} notes`}
             >
               <View style={styles.notesCollectionIcon}>
-                <Ionicons
-                  name={collection.icon}
-                  size={20}
-                  color={colors.accent}
-                />
+                <NoteIcon name={collection.icon} size={20} color={colors.accent} />
               </View>
               <Text style={styles.notesCollectionTitle}>{collection.title}</Text>
               <Text style={styles.notesCollectionCount}>{collection.count}</Text>
-              <Ionicons
-                name="chevron-forward"
-                size={17}
-                color={colors.muted}
-              />
             </Pressable>
           ))}
         </View>
@@ -248,15 +237,17 @@ export default function NotesHome({
               All Tags
             </Text>
           </Pressable>
-          {tags.map((tag) => (
+          {tags.map(({ tag, count }) => (
             <Pressable
               key={tag}
               style={styles.noteTagChip}
               onPress={() => onTagPress(tag)}
               accessibilityRole="button"
-              accessibilityLabel={`Filter by ${tag}`}
+              accessibilityLabel={`Filter by ${tag}, ${count} notes`}
             >
-              <Text style={styles.noteTagChipText}>#{tag}</Text>
+              <Text style={styles.noteTagChipText}>
+                #{tag} · {count}
+              </Text>
             </Pressable>
           ))}
           {tags.length === 0 ? (
@@ -273,12 +264,11 @@ export default function NotesHome({
           { bottom: insets.bottom + sizes.tabBarHeight + 18 },
         ]}
         onPress={onCreate}
-        android_ripple={{ color: colors.onAccent }}
+        android_ripple={{ color: colors.surfaceAlt }}
         accessibilityRole="button"
         accessibilityLabel="Create a new note"
       >
-        <Ionicons name="add" size={24} color={colors.onAccent} />
-        <Text style={styles.notesFabText}>New note</Text>
+        <NoteIcon name="create" size={26} color={colors.accent} />
       </Pressable>
     </Animated.View>
   );
